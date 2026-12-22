@@ -84,7 +84,7 @@ unit; never switch the application to host networking as a recovery step.
 
 An existing secret manager may instead provision runtime files. Override `privateKeyFile` and
 `credentialsFile` with its generated paths and order the consuming units after its provisioning
-unit. The persistent-file recipe above needs no additional flake input or provisioning daemon.
+unit.
 
 ## Start and verify
 
@@ -110,18 +110,15 @@ Downloads persist in `/var/lib/transmission/Downloads`. Transmission owns its
 state and download directories. Grant a media service access through a dedicated
 group or ACL if needed; do not make the directories world-writable.
 
-The diagnostic command makes no Internet request. An installed firewall and a
-recent handshake are useful evidence, but do not prove every application path
-is safe. See [Diagnostics](../diagnostics/) for the checks and limits.
-
 ## Optional incoming peer connections
 
 The Web UI's `publishToHost.tcp = [ 9091 ]` is independent of a provider-forwarded
 peer port. It neither requests a provider mapping nor opens the host's physical
 network firewall.
 
-If your provider assigns a static incoming port, set the same port in all three
-places. This example uses `51413`; replace it with the allocated value:
+If your provider assigns a static incoming port, use it as Transmission's peer
+port and in both `ingress.fromTunnel` lists. This example uses `51413`; replace
+it with the allocated value:
 
 ```nix
 services.transmission.settings.peer-port = 51413;
@@ -131,23 +128,13 @@ services.vpnConfinement.namespaces.downloads.ingress.fromTunnel = {
 };
 ```
 
-Keep Transmission's router UPnP/NAT-PMP feature disabled. Provider lease renewal
-is a separate integration, and is not implemented by this module. Providers that
-allocate changing ports require coordinated renewal, firewall updates, and app
-updates. An expired mapping reduces inbound reachability; it must not cause
-clearnet fallback.
+Keep Transmission's router UPnP/NAT-PMP feature disabled. This module does not
+renew provider port leases; an expired mapping only reduces inbound
+reachability.
 
 ## Outages and restarts
 
-A remote VPN outage leaves Transmission running with traffic blocked or stalled.
-Stopping the managed WireGuard unit stops its dependent services. Restarting that
-unit restarts previously active confined services and sockets:
-
-```bash
-sudo systemctl restart wireguard-wg-downloads.service
-```
-
-A separate stop followed by a start does not automatically start every previously
-stopped application. Start `transmission.service` explicitly in that case.
-
-After the first successful activation, reboot and repeat the doctor and Web UI checks.
+A remote VPN outage leaves Transmission running with traffic stalled. Restarting
+`wireguard-wg-downloads.service` restarts it too, but a separate stop and start
+does not: start `transmission.service` again, as the doctor's fix says. After the
+first successful activation, reboot and repeat the doctor and Web UI checks.

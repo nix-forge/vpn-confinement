@@ -30,16 +30,6 @@ let
       || lib.hasInfix "\r" normalized
     );
 
-  # Encoded or quoted prefixes are not reinterpreted as executable syntax.
-  commandRisk =
-    command:
-    if !privilegedCommand command then
-      null
-    else if builtins.match "^[[:space:]]*[-@:|+!]*[+!].*$" command != null then
-      "privileged"
-    else
-      "unverified";
-
   commandFields = [
     "ExecCondition"
     "ExecStartPre"
@@ -115,6 +105,32 @@ let
     lib.splitString " " "BPF DAC_OVERRIDE DAC_READ_SEARCH NET_ADMIN NET_RAW PERFMON SETGID SETUID SYS_ADMIN SYS_MODULE SYS_PTRACE SYS_RAWIO"
   );
 
+  # The static account a service runs as, by literal User or, for
+  # DynamicUser without User, the unit-derived name systemd reuses. Root
+  # when neither is set.
+  accountName =
+    service:
+    let
+      serviceConfig = service.serviceConfig or { };
+      user = serviceConfig.User or null;
+    in
+    if user != null && user != "" then
+      user
+    else if boolean (serviceConfig.DynamicUser or false) then
+      builtins.head (lib.splitString "@" (lib.removeSuffix ".service" service.name))
+    else
+      "root";
+  account =
+    users: service:
+    lib.findFirst (account: account.name == toString (accountName service)) null (lib.attrValues users);
+
+  within = parent: path: path == parent || lib.hasPrefix "${parent}/" path;
+  # Paths whose real location the check cannot read: //, . or .. parts and
+  # specifiers such as %t (/run).
+  unclear = path: builtins.match ".*(//|/[.][.]?(/.*)?|%.*)" path != null;
+  # Regular log and state files; anything else may be a host socket.
+  logPath = path: builtins.match "/var/(log|lib)/.+" path != null && !unclear path;
+
   serviceMatches =
     name: service: target:
     target == "${name}.service"
@@ -123,22 +139,24 @@ let
     || (lib.hasInfix "@" name && target == "${builtins.head (lib.splitString "@" name)}@.service");
 in
 {
-  inherit systemdWords socketTarget boolean;
+  inherit
+    systemdWords
+    socketTarget
+    boolean
+    accountName
+    ;
 
   privilegedCommandPhases = phasesWith privilegedCommand;
 
+  # Privileged prefixes (+, !, !!) and syntax the check cannot read get one
+  # message: both need a review of the command.
   commandWarnings =
     serviceConfig:
     let
-      privileged = phasesWith (command: commandRisk command == "privileged") serviceConfig;
-      unverified = phasesWith (command: commandRisk command == "unverified") serviceConfig;
+      phases = phasesWith privilegedCommand serviceConfig;
     in
-    lib.optionals (privileged != [ ]) [
-      "privileged command prefixes (+/!/!!) in ${concatStringsSep ", " privileged}; these prefixes change systemd privilege or sandbox handling"
-    ]
-    ++ lib.optionals (unverified != [ ]) [
-      "unverified executable syntax in ${concatStringsSep ", " unverified}; the conservative check cannot verify this executable syntax, command separators, or internal line breaks. This does not confirm a privileged prefix or a confinement bypass"
-    ];
+    lib.optional (phases != [ ])
+      "commands in ${concatStringsSep ", " phases} that the check cannot verify: a privileged prefix (+, !, !!) skips the sandbox, and quoting, separators or line breaks hide the executable";
 
   # Activation or inherited sockets of a service that are not confined to the
   # service's namespace, plus Sockets= references that name no known socket.
@@ -209,29 +227,92 @@ in
       risky = lib.intersectLists (lib.splitString " " "AF_BLUETOOTH AF_PACKET AF_VSOCK") words;
     };
 
-  # Whether the service can run as uid 0. DynamicUser reuses a static account
-  # with the unit-derived name when User is absent, so known literal account
-  # names are checked without predicting systemd's hash fallback or NSS.
+  # Whether the service can run as uid 0. Known literal account names are
+  # checked without predicting systemd's hash fallback or NSS.
   runsAsRoot =
     users: service:
     let
-      serviceConfig = service.serviceConfig or { };
-      user = serviceConfig.User or null;
-      unset = user == null || user == "";
-      rootAccount =
-        name:
-        name == "root"
-        || builtins.any (account: account.name == name && (account.uid or null) == 0) (
-          lib.attrValues users
-        );
-      implicitUser = builtins.head (lib.splitString "@" (lib.removeSuffix ".service" service.name));
-      implicitRoot =
-        builtins.match "[A-Za-z_][A-Za-z0-9_-]*" implicitUser != null && rootAccount implicitUser;
+      name = accountName service;
     in
-    if unset then
-      !boolean (serviceConfig.DynamicUser or false) || implicitRoot
-    else
-      user == 0
-      || !(builtins.isString user || builtins.isInt user)
-      || (builtins.isString user && (builtins.match "0+" user != null || rootAccount user));
+    name == 0
+    || !(builtins.isString name || builtins.isInt name)
+    || (builtins.isString name && (builtins.match "0+|root" name != null))
+    || ((account users service).uid or null) == 0;
+
+  # A login user has a user manager (/run/user/<uid>, systemd-run --user)
+  # that runs commands outside the namespace.
+  loginUser =
+    users: service:
+    let
+      found = account users service;
+      shell = toString (found.shell.shellPath or found.shell or "");
+    in
+    found != null
+    && (
+      found.isNormalUser
+      || (found.linger or false) == true
+      || (
+        (found.uid or null) != null
+        && found.uid >= 1000
+        && builtins.match "(.*/(nologin|false))?" shell == null
+      )
+    );
+
+  # Groups that control the host or start containers outside the namespace.
+  privilegedGroups =
+    users: service:
+    let
+      found = account users service;
+      serviceConfig = service.serviceConfig or { };
+    in
+    lib.unique (
+      lib.intersectLists (lib.splitString " " "root wheel docker podman libvirtd lxd incus-admin kvm") (
+        systemdWords (serviceConfig.Group or [ ])
+        ++ systemdWords (serviceConfig.SupplementaryGroups or [ ])
+        ++ lib.optionals (found != null) ([ found.group ] ++ found.extraGroups)
+      )
+    );
+
+  # Host paths PID 1 opens or binds for the service outside its sandbox:
+  # OpenFile= and Standard*= file targets that may be host sockets, and
+  # extra binds whose source overlaps a path the sandbox masks.
+  hostPathAccess =
+    sandbox: serviceConfig:
+    let
+      entries =
+        key: keep:
+        map (entry: "${key}=${entry}") (builtins.filter keep (systemdWords (serviceConfig.${key} or [ ])));
+      fileTarget =
+        value:
+        let
+          match = builtins.match "(file|append|truncate):(.*)" value;
+        in
+        match != null && !logPath (builtins.elemAt match 1);
+      masked =
+        map (lib.removePrefix "-") (sandbox.InaccessiblePaths or [ ])
+        ++ map (entry: builtins.head (lib.splitString ":" entry)) (sandbox.TemporaryFileSystem or [ ]);
+      # A bind exposes a masked path when its source lies under one, or
+      # contains one and is mounted elsewhere. Deeper masks still apply to a
+      # bind onto its own path.
+      unmasks =
+        entry:
+        let
+          parts = lib.splitString ":" (lib.removePrefix "-" entry);
+          source = builtins.head parts;
+          target = builtins.elemAt (parts ++ [ source ]) 1;
+        in
+        !lib.elem entry (sandbox.BindReadOnlyPaths or [ ])
+        && (
+          unclear source
+          || builtins.any (mask: within mask source || (within source mask && target != source)) masked
+        );
+    in
+    entries "OpenFile" (entry: !logPath (builtins.head (lib.splitString ":" entry)))
+    ++ lib.concatMap (key: entries key fileTarget) [
+      "StandardInput"
+      "StandardOutput"
+      "StandardError"
+    ]
+    ++ entries "BindPaths" unmasks
+    ++ entries "BindReadOnlyPaths" unmasks;
 }

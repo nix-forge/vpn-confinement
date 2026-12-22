@@ -1,8 +1,8 @@
 """Report what a confined service can see and reach, twice a second.
 
 Writes <state>/report.json: process credentials, which host IPC endpoints
-connect, whether the host network namespace is visible through /proc, and
-whether the tunnel and its resolver work. It logs once to stdout and syslog
+connect, which other processes /proc shows, and whether the tunnel and its
+resolver work. It logs once to stdout and syslog
 and reports readiness, so the test sees the sockets services need still work.
 """
 
@@ -24,14 +24,6 @@ def connects(path):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.connect(path)
-        return True
-    except OSError:
-        return False
-
-
-def readable(path):
-    try:
-        pathlib.Path(path).read_bytes()
         return True
     except OSError:
         return False
@@ -97,7 +89,7 @@ static = {
     "capEff": status["CapEff"].strip(),
     "capBnd": status["CapBnd"].strip(),
     "packetSocket": packet_socket(),
-    "hostNetVisible": readable("/proc/1/net/fib_trie"),
+    "otherProcesses": [p for p in os.listdir("/proc") if p.isdigit() and int(p) != os.getpid()],
     "serviceManager": connects("/run/systemd/private"),
     "systemBus": connects("/run/dbus/system_bus_socket"),
     "nscd": connects("/run/nscd/socket"),
@@ -105,6 +97,7 @@ static = {
     "systemdRun": systemd_run(),
     "nixDaemon": connects("/nix/var/nix/daemon-socket/socket"),
     "systemdReport": pathlib.Path("/run/systemd/report").exists(),
+    "userManager": connects(f"/run/user/{os.getuid()}/systemd/private"),
 }
 print("probe-stdout", flush=True)
 syslog.syslog("probe-syslog")

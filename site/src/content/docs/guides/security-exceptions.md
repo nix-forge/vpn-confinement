@@ -4,8 +4,10 @@ description: Weaker paths and when to use them
 ---
 
 These options weaken a default guarantee. Prefer fixing the application. When
-you need one, set it on the narrowest scope and keep it visible:
-`vpn-confinement-doctor` reports active exceptions.
+you need one, set it on the narrowest scope. Setting an `allow*` option
+acknowledges the risk: evaluation stops warning about it, and
+`vpn-confinement-doctor` lists every active exception. Risky settings without an
+acknowledgement keep warning in `balanced`.
 
 ## DNS
 
@@ -17,7 +19,7 @@ you need one, set it on the narrowest scope and keep it visible:
   systemd-resolved and the system bus. Lookups then reach the host resolver,
   which queries on the host network outside the tunnel, when nscd runs or when
   the application calls systemd-resolved directly. glibc otherwise still uses the
-  generated resolver files. Evaluation warns, and `highAssurance` rejects it.
+  generated resolver files. `highAssurance` rejects it.
 
 ## Endpoints
 
@@ -35,60 +37,84 @@ rejects it.
 
 ## Root and privileges
 
-Confined services must run as non-root in every profile. Root with no
-capabilities still owns root-owned files and sockets, such as the systemd
-manager socket, which can start processes outside the namespace.
+Confined services must run as non-root in every profile: root without
+capabilities still owns host files and sockets, such as the systemd manager
+socket. Anything else running as the service user is outside the namespace, so
+evaluation also flags:
+
+- a login user (`isNormalUser`, `linger`, or a UID of 1000 or more with a login
+  shell) has unconfined sessions and a user manager;
+- a static `User` that also runs an unconfined unit, when `PrivatePIDs` is off,
+  can reach that unit's processes;
+- the groups `root`, `wheel`, `docker`, `podman`, `libvirtd`, `lxd`,
+  `incus-admin` and `kvm`, as `Group`, in `SupplementaryGroups` or among the
+  user's groups, can control the host.
+
+`balanced` warns, and `highAssurance` and `enforced` reject; there is no
+exception. Use `DynamicUser = true` or a dedicated system user. A shared user
+with `PrivatePIDs` on passes, but both sides still share files: an unconfined
+process that loads configuration, plugins or scripts the confined service can
+write runs them with the host network.
 
 | Per-unit exception | Accepts | `balanced` | `highAssurance` | `servicePolicy = "enforced"` |
 | --- | --- | --- | --- | --- |
 | `vpn.allowRoot` | root user | required for root | required for root | rejected |
-| `vpn.allowUnsafeCapabilities` | capabilities other than `CAP_NET_BIND_SERVICE` | not needed; dangerous ones warn | required | rejected (no capabilities) |
+| `vpn.allowUnsafeCapabilities` | capabilities other than `CAP_NET_BIND_SERVICE` | dangerous ones warn unless set | required | rejected (no capabilities) |
 | `vpn.allowPrivilegedCommands` | `+`, `!`, `!!` commands, unverifiable syntax, `PermissionsStartOnly` | warns unless set | required | rejected |
-| `vpn.allowHostSockets` | activation or inherited sockets not in the same namespace | not needed; warns | required | rejected |
+| `vpn.allowHostSockets` | [host sockets](#host-sockets) | warns unless set | required | rejected |
 
 The dangerous capabilities are `CAP_BPF`, `CAP_DAC_OVERRIDE`,
 `CAP_DAC_READ_SEARCH`, `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_PERFMON`,
 `CAP_SETGID`, `CAP_SETUID`, `CAP_SYS_ADMIN`, `CAP_SYS_MODULE`,
-`CAP_SYS_PTRACE` and `CAP_SYS_RAWIO`. Capability and host-socket warnings stay
-while the setting is present; `vpn.allowPrivilegedCommands` silences its warning.
+`CAP_SYS_PTRACE` and `CAP_SYS_RAWIO`. Prefer a separate trusted unit for
+privileged setup: privilege-prefixed commands skip the mount sandbox.
 
-Move privileged setup into a separate trusted unit instead of adding an
-exception. Raw packet access can bypass the namespace firewall on a host link,
-and privilege-prefixed commands skip the mount sandbox.
+### Host sockets
+
+These hand the service a host connection that the namespace does not control:
+
+- activation or inherited sockets that are not confined to the same namespace;
+- `OpenFile=` entries, and `StandardInput`, `StandardOutput` or
+  `StandardError` set to `file:`, `append:` or `truncate:` outside `/var/log`
+  and `/var/lib`: systemd opens them before the sandbox applies, and the path
+  can be a host Unix socket. Targets under those two are
+  not checked further, though one in a directory the service can write could
+  be replaced with a link to a socket;
+- `BindPaths` or `BindReadOnlyPaths` whose source lies under a path the module
+  masks, such as `/run/systemd`, `/run/user`, `/run/dbus`, `/run/nscd`, the Nix
+  daemon socket or a container engine socket. Binding a path onto itself, such
+  as `/run`, keeps the deeper masks.
 
 ### What `servicePolicy = "enforced"` checks
 
-Enforced mode validates service privileges independently of egress mode, so it
-suits `balanced` namespaces with changing peers. It requires:
+Enforced mode validates service privileges independently of egress mode. It
+requires:
 
-- a non-root user. Explicit `User` values must be literal (no whitespace or `%`
-  specifiers); known UID 0 accounts and numeric spellings such as `00` count as
-  root, including a static root account reused by `DynamicUser`;
+- a non-root user that passes the checks above, given as a literal `User` (no
+  whitespace or `%` specifiers) or `DynamicUser`;
 - `NoNewPrivileges = true`;
 - empty `CapabilityBoundingSet` and `AmbientCapabilities`. Set
   `CapabilityBoundingSet = ""`; an empty Nix list omits the directive and is
   rejected;
-- verifiable commands in every lifecycle phase (`ExecCondition`, start, stop,
-  reload hooks): absolute paths, optionally quoted, with no privilege prefix,
-  escapes, standalone `;` or embedded line breaks. This is not systemd's full
-  parser;
-- activation and inherited sockets attached to the same namespace;
+- verifiable commands in every lifecycle phase: absolute paths, optionally
+  quoted, with no privilege prefix, escapes, standalone `;` or line breaks;
+- no [host sockets](#host-sockets);
 - the module's own sandbox entries still present in the effective unit, so a
-  `mkForce` cannot silently remove them (also under `highAssurance`).
+  `mkForce` cannot silently remove them (also under `highAssurance`; `balanced`
+  warns).
 
 It does not choose DNS, egress or filesystem presets, and cannot inspect runtime
-unit changes, raw `systemd.units`, or what an application does with a reachable
-Unix socket.
+unit changes or what an application does with a reachable Unix socket.
 
 ## Address families
 
 The module checks the effective `RestrictAddressFamilies`, including values a
-service module sets itself. `vpn.extraAddressFamilies` adds `AF_*` names to it.
-`AF_VSOCK` and `AF_BLUETOOTH` ignore network namespaces, and `AF_PACKET` exposes
-raw packets. These, or no restriction at all, fail evaluation under
-`highAssurance` and `enforced` and produce a warning under `balanced`.
-`AF_NETLINK` is allowed: it sees only the service's own namespace, and changing
-network configuration needs `CAP_NET_ADMIN`.
+service module sets itself; add families there. `AF_VSOCK` and `AF_BLUETOOTH`
+ignore network namespaces, and `AF_PACKET` exposes raw packets. These, or no
+restriction at all, fail evaluation under `highAssurance` and `enforced` and
+produce a warning under `balanced`. `AF_NETLINK` is allowed: it sees only the
+service's own namespace, and changing network configuration needs
+`CAP_NET_ADMIN`.
 
 ## Units outside the module
 
@@ -96,6 +122,12 @@ A unit that sets `NetworkNamespacePath = "/run/netns/<name>"` for a managed
 namespace without `vpn.enable` receives no checks, hardening, DNS files or
 restart binding. Evaluation warns and names the unit. Use `vpn.enable` and
 `vpn.namespace` instead.
+
+Checks read the unit as NixOS defines it. When a confined service's `ExecStart`
+comes from a unit file shipped by a package (`systemd.packages`), its commands
+and sockets are invisible to the checks, and evaluation warns. Review the
+shipped unit, then set `vpn.allowPrivilegedCommands` to acknowledge it, or
+define the commands in Nix.
 
 ## Key material
 
@@ -105,9 +137,9 @@ Inline and store-backed WireGuard keys are rejected by default. A legacy
 
 ## Composing filesystem defaults
 
-The baseline preset has the lowest priority, below nixpkgs `mkDefault`. The
-strict preset uses `mkDefault`, and strict filesystem settings use priority 900.
-An adapter that needs a stronger `ProtectSystem` or `ProtectHome` can assign it
-at a priority between them, such as 950, to win over a native application
-default while keeping the strict preset. Keep writable paths narrow and test the
-generated unit.
+The baseline preset and the strict preset's non-filesystem settings use
+priority 1200, below nixpkgs `mkDefault` (1000). The strict `ProtectSystem` and
+`ProtectHome` use priority 900. An adapter that needs a stronger `ProtectSystem`
+or `ProtectHome` can assign it at a priority between them, such as 950, to win
+over a native application default while keeping the strict preset. Keep
+writable paths narrow and test the generated unit.

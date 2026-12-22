@@ -45,6 +45,12 @@ in
       # A host resolver that rewrites its files while services run.
       services.resolved.enable = true;
 
+      users.users.alice = {
+        isNormalUser = true;
+        uid = 1000;
+        linger = true;
+      };
+
       services.vpnConfinement.namespaces = {
         # Every service check: non-root, no capabilities, verified commands.
         apps = {
@@ -83,6 +89,12 @@ in
         probe-root = lib.recursiveUpdate (probe "rooty" "${pkgs.python3}/bin/python3" {
           allowRoot = true;
         }) { serviceConfig.User = "root"; };
+        # A login user (a warning in balanced) whose user manager runs on the host.
+        probe-login = lib.recursiveUpdate (probe "rooty" "${pkgs.python3}/bin/python3" { }) {
+          requires = [ "user@1000.service" ];
+          after = [ "user@1000.service" ];
+          serviceConfig.User = "alice";
+        };
         echo = {
           vpn = {
             enable = true;
@@ -163,7 +175,8 @@ in
           return machine.succeed(f"stat -Lc %i /proc/{pid}/ns/net") == machine.succeed(f"stat -Lc %i /run/netns/{namespace}")
 
       machine.wait_for_unit("multi-user.target")
-      for unit in ["probe", "probe-baseline", "probe-root"]:
+      probes = ["probe", "probe-baseline", "probe-root", "probe-login"]
+      for unit in probes:
           machine.wait_for_unit(f"{unit}.service")
       try:
           machine.wait_until_succeeds("jq -e .tunnel /var/lib/probe/report.json", timeout=90)
@@ -184,24 +197,25 @@ in
               assert r["resolved"] == ["${tunnel.server4}"], r
               assert attached(unit, "apps")
 
-      with subtest("confined services cannot reach host IPC or see host identity"):
-          # Positive control: each endpoint exists on the host.
+      with subtest("confined services cannot reach host IPC or see host processes"):
+          # Positive control: each endpoint exists on the host, and alice's
+          # user manager runs there under her uid.
           machine.succeed(
               "test -S /run/systemd/private && test -S /run/dbus/system_bus_socket && test -S /run/nscd/socket"
               " && test -S /run/systemd/resolve/io.systemd.Resolve && test -S /nix/var/nix/daemon-socket/socket"
-              " && test -d /run/systemd/report"
+              " && test -d /run/systemd/report && test -S /run/user/1000/systemd/private"
           )
-          for unit in ["probe", "probe-baseline", "probe-root"]:
+          machine.succeed("pgrep -u alice -x systemd")
+          for unit in probes:
               r = report(unit)
-              for endpoint in ["serviceManager", "systemBus", "nscd", "resolvedVarlink", "systemdRun", "nixDaemon", "systemdReport"]:
+              for endpoint in ["serviceManager", "systemBus", "nscd", "resolvedVarlink", "systemdRun", "nixDaemon", "systemdReport", "userManager"]:
                   assert not r[endpoint], f"{unit} reached {endpoint}: {r}"
-          for unit in ["probe", "probe-baseline"]:
-              assert not report(unit)["hostNetVisible"], unit
-          assert report("probe-root")["uid"] == 0
+              assert not r["otherProcesses"], f"{unit} sees other processes: {r['otherProcesses']}"
+          assert report("probe-root")["uid"] == 0 and report("probe-login")["user"] == "alice"
 
       with subtest("confined services still log and report readiness"):
           # probe-baseline (Type=notify) became active above only through READY=1.
-          for unit in ["probe", "probe-baseline", "probe-root"]:
+          for unit in probes:
               for line in ["probe-stdout", "probe-syslog"]:
                   machine.wait_until_succeeds(f"journalctl -b -u {unit} -o cat | grep -qx {line}", timeout=10)
 
@@ -223,14 +237,13 @@ in
 
       with subtest("the doctor reports health and detects tampering"):
           healthy = doctor("apps")
-          assert not healthy["issues"], healthy
-          assert healthy["policyMatchesConfiguration"] and healthy["defaultDropChainsPresent"], healthy
+          assert not healthy["problems"] and healthy["firewall"] == "match", healthy
           assert healthy["services"]["probe"]["processAttached"], healthy
           machine.succeed("ip netns exec apps nft insert rule inet vpnc output accept")
           machine.fail("vpn-confinement-doctor apps")
           machine.succeed("systemctl restart wireguard-wg-apps.service")
-          machine.wait_for_unit("probe.service")
-          machine.succeed("vpn-confinement-doctor apps")
+          # Healthy again once every wanted service in the namespace is back.
+          machine.wait_until_succeeds("vpn-confinement-doctor apps", timeout=60)
           machine.succeed("ip netns exec apps wg set wg-apps peer ${common.keys.server.public} remove")
           machine.fail("vpn-confinement-doctor apps")
           machine.succeed("systemctl restart wireguard-wg-apps.service")

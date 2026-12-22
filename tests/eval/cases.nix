@@ -1,10 +1,9 @@
 # Rejection and acceptance table. Each attribute is one NixOS evaluation
 # (a batch); see default.nix for the matching rules.
 #
-# A case is { anchor, module, expect ? [ ], warn ? [ ], noWarn ? [ ],
-# option ? path }. expect lists one key phrase per failed
-# assertion the case must cause; an empty list means the case is accepted.
-# option names the definition that may instead fail at its type.
+# A case is { anchor, module, expect ? [ ], warn ? [ ], noWarn ? [ ] }.
+# expect lists one key phrase per failed assertion the case must cause; an
+# empty list means the case is accepted. Option types are tested in pure.nix.
 {
   pkgs,
   lib,
@@ -42,20 +41,10 @@ let
         wg = case.wg or { };
       };
     }
-    // lib.optionalAttrs (case ? option) {
-      option = [
-        "services"
-        "vpnConfinement"
-        "namespaces"
-        name
-      ]
-      ++ case.option;
-    }
     // removeAttrs case [
       "ns"
       "wg"
       "interface"
-      "option"
     ]
   );
 
@@ -82,6 +71,26 @@ let
         isSystemUser = true;
       };
     };
+  };
+
+  # A login user, and a system user that an unconfined unit shares.
+  accounts = {
+    users.users = {
+      alice.isNormalUser = true;
+      media = {
+        isSystemUser = true;
+        group = "media";
+      };
+    };
+    users.groups.media = { };
+    systemd.services.media-host.serviceConfig = {
+      User = "media";
+      ExecStart = bin "true";
+    };
+  };
+  static = User: {
+    DynamicUser = false;
+    inherit User;
   };
 
   # Cases shared by every profile that validates services.
@@ -113,34 +122,34 @@ let
       };
       host-activation = {
         extra.systemd.sockets.host-activation = hostSocket;
-        expect = [ "host activation" ];
+        expect = [ "reaches host sockets" ];
       };
       inherited-socket = {
         service.serviceConfig.Sockets = [ "other-host.socket" ];
         extra.systemd.sockets.other-host = hostSocket;
-        expect = [ "host activation" ];
+        expect = [ "reaches host sockets" ];
       };
       unresolved-socket = {
         service.serviceConfig.Sockets = "unresolved.socket";
-        expect = [ "host activation" ];
+        expect = [ "reaches host sockets" ];
       };
       targeted-socket = {
         extra.systemd.sockets.targets-other = hostSocket // {
           socketConfig.Service = "targeted-socket.service";
         };
-        expect = [ "host activation" ];
+        expect = [ "reaches host sockets" ];
       };
       string-accept-socket = {
         extra.systemd.sockets.string-accept-socket = hostSocket // {
           socketConfig.Accept = "no";
         };
-        expect = [ "host activation" ];
+        expect = [ "reaches host sockets" ];
       };
       "template@" = {
         extra.systemd.sockets.template = hostSocket // {
           socketConfig.Accept = true;
         };
-        expect = [ "host activation" ];
+        expect = [ "reaches host sockets" ];
       };
       confined-activation = {
         extra.systemd.sockets.confined-activation = hostSocket // {
@@ -167,8 +176,34 @@ let
     // services {
       unverified = {
         service.serviceConfig.ExecStart = "\"relative-executable\"";
-        expect = [ "unverified executable syntax" ];
+        expect = [ "cannot verify" ];
       };
+      login-user = {
+        service.serviceConfig = static "alice";
+        expect = [ "runs as login user alice" ];
+      };
+      # PrivatePIDs (on by default for a static user) hides the other units.
+      shared-user.service.serviceConfig = static "media";
+      shared-user-visible = {
+        service.serviceConfig = static "media" // {
+          PrivatePIDs = false;
+        };
+        expect = [ "shares User media with units outside the namespace (media-host)" ];
+      };
+      groups = {
+        service.serviceConfig.SupplementaryGroups = [ "docker" ];
+        expect = [ "privileged groups docker" ];
+      };
+      # PID 1 opens or binds these outside the sandbox.
+      open-file = {
+        service.serviceConfig.OpenFile = "/run/nscd/socket:nscd";
+        expect = [ "OpenFile=/run/nscd/socket:nscd" ];
+      };
+      rebind = {
+        service.serviceConfig.BindReadOnlyPaths = [ "/run/dbus/system_bus_socket" ];
+        expect = [ "BindReadOnlyPaths=/run/dbus/system_bus_socket" ];
+      };
+      log-file.service.serviceConfig.StandardOutput = "append:/var/log/log-file.log";
       quoted.service.serviceConfig.ExecStart = "'${bin "sleep"}' infinity\n";
       # The module's sandbox entries must survive in the final value.
       sandbox-forced = {
@@ -209,20 +244,12 @@ let
   hostnamePeer = peerAt "vpn.example.test:51820" { } // {
     dynamicEndpointRefreshSeconds = 300;
   };
-  tunnel6 = {
-    ns.ipv6.mode = "tunnel";
-    wg = peerAt "192.0.2.1:51820" {
-      allowedIPs = [
-        "0.0.0.0/0"
-        "::/0"
-      ];
-    };
-  };
 in
 {
   high-assurance = {
     modules = [
       rootAliases
+      accounts
       (mkNamespace {
         name = "vpnapps";
         interface = "wg0";
@@ -260,9 +287,9 @@ in
             vpn.allowUnsafeCapabilities = true;
           };
         };
-        af-packet = {
-          service.vpn.extraAddressFamilies = [ "AF_PACKET" ];
-          expect = [ "AF_PACKET" ];
+        open-file-exception.service = {
+          serviceConfig.OpenFile = "/run/nscd/socket:nscd";
+          vpn.allowHostSockets = true;
         };
         command-exception = {
           service = {
@@ -343,6 +370,7 @@ in
   enforced = {
     modules = [
       rootAliases
+      accounts
       (mkNamespace {
         name = "vpnapps";
         interface = "wg0";
@@ -409,6 +437,7 @@ in
 
   balanced = {
     modules = [
+      accounts
       (mkNamespace {
         name = "vpnapps";
         interface = "wg0";
@@ -434,6 +463,19 @@ in
       ++ lib.optional (
         !builtins.elem "wireguard-wg0.target" units.plain.after
       ) "a confined service is not ordered after its WireGuard peers"
+      ++ lib.optional (
+        units.static-user.serviceConfig.PrivatePIDs != true
+      ) "a service with a static user does not get PrivatePIDs"
+      ++ lib.optional (
+        let
+          socket = config.systemd.sockets."vpn-confinement-host@connect-9000".socketConfig;
+          proxy = units."vpn-confinement-host@connect-9000".serviceConfig;
+        in
+        socket.ListenStream != "127.0.0.1:9000"
+        || socket.NetworkNamespacePath != "/run/netns/connect"
+        || proxy.IPAddressDeny != "any"
+        || proxy ? NetworkNamespacePath
+      ) "connectToHost does not listen on 127.0.0.1:9000 in the namespace or proxy only to localhost"
       ++
         lib.optional
           (
@@ -447,37 +489,88 @@ in
           "RestrictAddressFamilies is not the union of the module, the service and vpn.extraAddressFamilies";
     cases =
       services {
-        unverified = {
-          service.serviceConfig.ExecStart = "\"relative-executable\"";
-          warn = [
-            "unverified executable syntax in ExecStart"
-            "does not confirm"
-          ];
-          noWarn = [ "privileged command prefixes" ];
-        };
         privileged = {
           service.serviceConfig.ExecStart = "!${bin "true"}";
-          warn = [ "privileged command prefixes" ];
-          noWarn = [ "unverified executable syntax" ];
+          warn = [ "commands in ExecStart that the check cannot verify" ];
         };
         plain = {
           service.serviceConfig.ExecStart = "-/bin/echo '+hello' '!hello'";
-          noWarn = [
-            "unverified executable syntax"
-            "privileged command prefixes"
-          ];
+          noWarn = [ "cannot verify" ];
         };
-        # The flag acknowledges the prefix and silences the warning.
+        # An opt-in acknowledges its risk: no warning remains (noWarn "").
         privileged-acknowledged = {
           service = {
             serviceConfig.ExecStart = "+${bin "true"}";
             vpn.allowPrivilegedCommands = true;
           };
-          noWarn = [ "privileged command prefixes" ];
+          noWarn = [ "" ];
         };
         cap-balanced = {
           service.serviceConfig.CapabilityBoundingSet = [ "CAP_SYS_PTRACE" ];
           warn = [ "can leave confinement" ];
+        };
+        cap-acknowledged = {
+          service = {
+            serviceConfig.CapabilityBoundingSet = [ "CAP_SYS_PTRACE" ];
+            vpn.allowUnsafeCapabilities = true;
+          };
+          noWarn = [ "" ];
+        };
+        root-acknowledged = {
+          service = {
+            serviceConfig.User = "root";
+            vpn.allowRoot = true;
+          };
+          noWarn = [ "" ];
+        };
+        login-balanced = {
+          service.serviceConfig = static "alice";
+          warn = [ "runs as login user alice" ];
+        };
+        shared-balanced = {
+          service.serviceConfig = static "media" // {
+            PrivatePIDs = false;
+          };
+          warn = [ "shares User media" ];
+        };
+        static-user = {
+          service.serviceConfig = static "media";
+          noWarn = [ "" ];
+        };
+        groups-balanced = {
+          service.serviceConfig.SupplementaryGroups = [ "wheel" ];
+          warn = [ "privileged groups wheel" ];
+        };
+        open-file-balanced = {
+          service.serviceConfig.StandardInput = "file:/run/systemd/resolve/io.systemd.Resolve";
+          warn = [ "StandardInput=file:/run/systemd/resolve/io.systemd.Resolve" ];
+        };
+        open-file-acknowledged = {
+          service = {
+            serviceConfig.StandardInput = "file:/run/systemd/resolve/io.systemd.Resolve";
+            vpn.allowHostSockets = true;
+          };
+          noWarn = [ "" ];
+        };
+        sandbox-forced-balanced = {
+          service.serviceConfig.InaccessiblePaths = lib.mkForce [ ];
+          warn = [ "drops vpn-confinement sandbox entries" ];
+        };
+        # The command comes from a packaged unit the check cannot see.
+        packaged = {
+          service.serviceConfig.ExecStart = lib.mkForce [ ];
+          warn = [ "has no ExecStart in Nix" ];
+        };
+        packaged-acknowledged = {
+          service = {
+            serviceConfig.ExecStart = lib.mkForce [ ];
+            vpn.allowPrivilegedCommands = true;
+          };
+          noWarn = [ "" ];
+        };
+        ld-path = {
+          service.environment.LD_LIBRARY_PATH = "/opt/lib";
+          warn = [ "LD_LIBRARY_PATH replaces the module's nss-systemd path" ];
         };
         # A nixpkgs-style mkDefault wins over the module's baseline.
         module-default.service.serviceConfig.ProtectHome = lib.mkDefault "tmpfs";
@@ -494,7 +587,10 @@ in
             serviceConfig.RestrictAddressFamilies = [ "AF_NETLINK" ];
             vpn.extraAddressFamilies = [ "AF_PACKET" ];
           };
-          warn = [ "allows AF_PACKET" ];
+          warn = [
+            "allows AF_PACKET"
+            "extraAddressFamilies is deprecated"
+          ];
         };
         root-balanced = {
           service.serviceConfig.User = "root";
@@ -540,10 +636,6 @@ in
           service.serviceConfig.RestrictNetworkInterfaces = "wg0";
           warn = [ "RestrictNetworkInterfaces" ];
         };
-        af-packet-balanced = {
-          service.vpn.extraAddressFamilies = [ "AF_PACKET" ];
-          warn = [ "allows AF_PACKET" ];
-        };
         raw-join = {
           service = {
             vpn.enable = false;
@@ -582,8 +674,18 @@ in
             "JoinsNamespaceOf"
           ];
         };
+        # Namespace names reach unit names and paths; pure.nix tests the pattern.
+        bad-name = {
+          anchor = "";
+          module = mkNamespace {
+            name = "-vpnapps";
+            interface = "wg-bad-name";
+          };
+          expect = [ "namespaces keys" ];
+        };
       }
       // namespaces {
+        "vpn.apps-1" = { };
         inline-key = {
           wg = {
             privateKeyFile = null;
@@ -597,6 +699,7 @@ in
             privateKeyFile = null;
             privateKey = "test-only-not-a-secret";
           };
+          noWarn = [ "" ];
         };
         store-key = {
           wg.privateKeyFile = "/nix/store/example-private-key";
@@ -651,7 +754,7 @@ in
           wg = hostnamePeer;
           # The IP address comes first, the opt-in second, in one message.
           expect = [
-            "getent ahosts vpn.example.test"
+            "getent ahostsv4 vpn.example.test"
             "allowHostnameEndpoints = true"
           ];
         };
@@ -661,7 +764,7 @@ in
             endpointPinning.enable = false;
           };
           wg = hostnamePeer;
-          warn = [ "hostname" ];
+          noWarn = [ "" ];
         };
         hostname-no-refresh = {
           ns.wireguard = {
@@ -707,116 +810,34 @@ in
         };
         resolver-ipc = {
           ns.dns.allowHostResolverIPC = true;
-          warn = [ "allowHostResolverIPC" ];
+          noWarn = [ "" ];
+        };
+        # The shorthand and a full interface definition: the shorthand would be ignored.
+        shorthand-both = {
+          ns.wireguard = {
+            privateKeyFile = "/run/keys/shorthand";
+            addresses = [ "10.64.0.2/32" ];
+            peer = {
+              publicKey = "82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4=";
+              endpoint = "198.51.100.1:51820";
+            };
+          };
+          expect = [ "wireguard.peer is ignored" ];
+        };
+        connect = {
+          ns.connectToHost.tcp = [
+            9000
+            9000
+          ];
+        };
+        connect-clash = {
+          ns = {
+            connectToHost.tcp = [ 8080 ];
+            publishToHost.tcp = [ 8080 ];
+          };
+          expect = [ "connectToHost.tcp ports 8080 are also listeners" ];
         };
       };
-  };
-
-  # Address and name syntax that reaches firewall rules and resolver files.
-  # Each value gets its own namespace, in IPv6 tunnel mode so IPv6 is allowed.
-  # Invalid values may fail at their option type, which can stop the whole
-  # assertion list from evaluating, so valid values get their own batch.
-  syntax-accepted.cases = namespaces (
-    family "good-server-" [ "::" "2001:db8::1" "::ffff:192.0.2.1" "192.0.2.1" ] (server: {
-      ns = lib.recursiveUpdate tunnel6.ns { dns.servers = [ server ]; };
-      inherit (tunnel6) wg;
-    })
-    // family "good-cidr-" [ "192.0.2.1/32" "2001:db8::/32" "192.0.2.1" "::/0" ] (cidr: {
-      ns = lib.recursiveUpdate tunnel6.ns { egress.allowedCidrs = [ cidr ]; };
-      inherit (tunnel6) wg;
-    })
-    // {
-      "vpn.apps-1" = { };
-      search-domains.ns.dns.search = [
-        "example.test"
-        "corp"
-      ];
-    }
-  );
-
-  syntax-rejected = {
-    cases =
-      services {
-        family-name = {
-          service.vpn.extraAddressFamilies = [ "packet" ];
-          option = [
-            "systemd"
-            "services"
-            "family-name"
-            "vpn"
-            "extraAddressFamilies"
-          ];
-          expect = [ "extraAddressFamilies" ];
-        };
-      }
-      // namespaces (
-        {
-          # A path literal would copy the key into the Nix store.
-          path-key = {
-            ns.wireguard.privateKeyFile = /run/keys/wg;
-            option = [
-              "wireguard"
-              "privateKeyFile"
-            ];
-            expect = [ "privateKeyFile" ];
-          };
-          search-domain = {
-            ns.dns.search = [ "bad search" ];
-            option = [
-              "dns"
-              "search"
-            ];
-            expect = [ "dns.search" ];
-          };
-        }
-        //
-          family "bad-server-"
-            [
-              "192.0.02.1"
-              "192.0.2.256"
-              "192.0.2.1::"
-              "2001:192.0.2.1::1"
-              "00001::1"
-              "::ffff:192.0.2.256"
-              "2001:db8::1/64"
-              "dns.example.test"
-            ]
-            (server: {
-              ns = lib.recursiveUpdate tunnel6.ns { dns.servers = [ server ]; };
-              inherit (tunnel6) wg;
-              option = [
-                "dns"
-                "servers"
-              ];
-              expect = [ "dns.servers" ];
-            })
-        //
-          family "bad-cidr-" [ "192.0.2.1/033" "192.0.2.0/33" "2001:db8::/129" "10.0.0.0/8/8" "192.0.2.0/" ]
-            (cidr: {
-              ns = lib.recursiveUpdate tunnel6.ns { egress.allowedCidrs = [ cidr ]; };
-              inherit (tunnel6) wg;
-              option = [
-                "egress"
-                "allowedCidrs"
-              ];
-              expect = [ "allowedCidrs" ];
-            })
-        // family "bad-interface-" [ "-wg0" "wg0-" "wg-abcdefghijklm" "wg 0" ] (interface: {
-          inherit interface;
-          option = [
-            "wireguard"
-            "interface"
-          ];
-          expect = [ "wireguard.interface" ];
-        })
-      );
-    # syntax-rejected needs the vpnapps namespace for its service case.
-    modules = [
-      (mkNamespace {
-        name = "vpnapps";
-        interface = "wg0";
-      })
-    ];
   };
 
   # Global checks need one evaluation each: their messages name no unit.
@@ -905,9 +926,24 @@ in
       lib.optional (
         config.networking.wireguard.interfaces.wg-short.dynamicEndpointRefreshSeconds != 300
       ) "the peer shorthand does not refresh a hostname endpoint";
+    # Hostname endpoints are acknowledged: no warning.
     cases.shorthand = {
       anchor = "services.vpnConfinement.namespaces.vpnapps";
-      warn = [ "hostname" ];
+      noWarn = [ "" ];
+    };
+  };
+
+  # nixpkgs WireGuard treats a namespace named init as the host's.
+  reserved-name = {
+    modules = [
+      (mkNamespace {
+        name = "init";
+        interface = "wg0";
+      })
+    ];
+    cases.init = {
+      anchor = "";
+      expect = [ "\"init\" is reserved" ];
     };
   };
 
@@ -927,28 +963,3 @@ in
     };
   };
 }
-//
-  lib.mapAttrs
-    (name: _value: {
-      modules = [
-        (mkNamespace {
-          inherit name;
-          interface = "wg0";
-        })
-      ];
-      cases.name = {
-        anchor = "";
-        # The only namespace is also the default, whose type may reject it.
-        option = [
-          "services"
-          "vpnConfinement"
-          "defaultNamespace"
-        ];
-        expect = [ "services.vpnConfinement.namespaces" ];
-      };
-    })
-    {
-      "-vpnapps" = null;
-      "." = null;
-      ".." = null;
-    }

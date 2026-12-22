@@ -27,8 +27,9 @@ warning before switching.
 - The baseline hardening has a priority below `mkDefault`, so a service module's
   own settings, including nixpkgs `mkDefault` values, win without conflicts.
 - The module's address families are merged with the service module's own
-  `RestrictAddressFamilies` instead of being replaced by it, so
-  `vpn.extraAddressFamilies` always takes effect.
+  `RestrictAddressFamilies` instead of being replaced by it; add families there.
+- Setting an `allow*` exception silences its evaluation warning. The doctor
+  lists active exceptions.
 
 ### Checks that can now fail evaluation
 
@@ -46,7 +47,18 @@ warning before switching.
   `vpn.allowPrivilegedCommands` is set, `highAssurance` requires it, `enforced`
   rejects them.
 - Under `highAssurance` and `enforced`, overriding the module's own sandbox
-  entries (for example with `mkForce`) fails evaluation.
+  entries (for example with `mkForce`) fails evaluation; `balanced` warns.
+- Under `highAssurance` and `enforced`, these fail evaluation and `balanced`
+  warns: a login user, or a user shared with an unconfined unit while
+  `PrivatePIDs` is off, as the service user; the groups `root`, `wheel`,
+  `docker`, `podman`, `libvirtd`, `lxd`, `incus-admin` or `kvm`;
+  `PermissionsStartOnly` (`balanced` now warns too); and [host
+  sockets](../security-exceptions/#host-sockets), which now include `OpenFile=`,
+  file-backed standard streams and bind mounts of masked host paths.
+- A namespace cannot be named `init`.
+- The `wireguard.peer` shorthand cannot be combined with `privateKeyFile`,
+  `ips` or `peers` set directly on the same `networking.wireguard.interfaces`
+  entry.
 - IPv6 values in `wireguard.addresses` or `dns.servers` fail while
   `ipv6.mode = "disable"`.
 - Two namespaces cannot share a WireGuard interface name; set a distinct
@@ -59,13 +71,15 @@ warning before switching.
 - Under `/run/systemd`, confined services see only the journal and notify
   sockets, the `DynamicUser` user database, the `sd_booted()` marker and the
   resolver files. Login sessions, time-sync state, hostnamed, machined and the
-  other systemd varlink services are hidden. The Nix daemon, Avahi, Tailscale,
-  NetworkManager and dhcpcd, plus the system bus and nscd unless
-  `dns.allowHostResolverIPC` is set, are inaccessible. A service that used one
-  of them fails at the point of use.
+  other systemd varlink services are hidden. `/run/user`, the Nix daemon,
+  container engine sockets, Avahi, Tailscale, NetworkManager and dhcpcd, plus
+  the system bus and nscd unless `dns.allowHostResolverIPC` is set, are
+  inaccessible. A service that used one of them fails at the point of use.
+- Confined services with a static or named user run with `PrivatePIDs`. A main
+  process that ignores `SIGTERM` as PID 1 now stops only after
+  `TimeoutStopSec`; set `PrivatePIDs = false` for it.
 - Confined services (not sockets) start after `wireguard-<interface>.target`,
-  so peers and routes are in place, unless `networking.wireguard.useNetworkd`
-  is set.
+  so peers and routes are in place.
 - The firewall tables no longer need Linux 6.3 or later.
 
 ### Renamed and removed options
@@ -76,7 +90,9 @@ warning before switching.
 | `ingress.fromHost.tcp` | `publishToHost.tcp` (ports still apply; warns) |
 | `hostLink.hostIf`, `hostLink.nsIf` | Removed and fail evaluation; read the derived names from `derived.hostLink` |
 | `egress.allowEssentialIcmp` | Removed; related ICMP errors are always accepted (warns) |
+| `vpn.extraAddressFamilies` | `serviceConfig.RestrictAddressFamilies` (values still apply; warns) |
 
 New options: the `wireguard.peer`, `privateKeyFile`, `addresses` and `mtu`
-shorthand (it re-resolves a hostname endpoint every 300 seconds), and the
+shorthand (it re-resolves a hostname endpoint every 300 seconds),
+[`connectToHost.tcp`](../common-deployments/#reach-a-host-service), and the
 read-only `derived.hostLink.enable`, `hostInterface` and `nsInterface`.

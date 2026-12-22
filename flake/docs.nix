@@ -7,11 +7,8 @@ _: {
       ...
     }:
     let
-      evalPkgs = import pkgs.path { inherit system; };
-
-      eval = import (evalPkgs.path + "/nixos/lib/eval-config.nix") {
-        inherit system;
-        pkgs = evalPkgs;
+      eval = import (pkgs.path + "/nixos/lib/eval-config.nix") {
+        inherit system pkgs;
         modules = [ ../modules/default.nix ];
       };
 

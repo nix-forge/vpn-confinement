@@ -70,7 +70,7 @@ Install the private key as a root-owned `0600` file at that path, and run
 confined services as a non-root user. The
 [setup guide](https://nix-forge.github.io/vpn-confinement/guides/common-deployments/)
 maps every provider-file line to an option and covers several namespaces,
-published ports and reverse proxies. The
+published ports, reverse proxies and access to host services. The
 [Transmission recipe](https://nix-forge.github.io/vpn-confinement/guides/transmission/)
 is a complete example; [`examples/transmission.nix`](examples/transmission.nix)
 is covered by a VM test.

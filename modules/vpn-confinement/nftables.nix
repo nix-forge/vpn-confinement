@@ -147,24 +147,10 @@ let
         }
     '';
 
-  # A loadable ruleset plus a snapshot of the loaded table for the doctor.
-  # A configuration change chooses a different snapshot name, so stale
-  # snapshots cannot match.
-  policy =
-    name: kind: tableName: rules:
-    let
-      runtimeDirectory = "vpn-confinement-${name}-${kind}";
-      snapshot = "/run/${runtimeDirectory}/${builtins.hashString "sha256" rules}.json";
-    in
-    {
-      inherit rules runtimeDirectory snapshot;
-      table = tableName;
-      file = pkgs.writeText "vpn-confinement-${name}-${kind}.nft" rules;
-      capture = ''
-        ${pkgs.nftables}/bin/nft --json --stateless list table inet ${tableName} > ${snapshot}.tmp
-        ${pkgs.coreutils}/bin/mv ${snapshot}.tmp ${snapshot}
-      '';
-    };
+  policy = name: kind: table: rules: {
+    inherit table;
+    file = pkgs.writeText "vpn-confinement-${name}-${kind}.nft" rules;
+  };
 in
 {
   inherit namespaceRules hostLinkRules endpointRules;

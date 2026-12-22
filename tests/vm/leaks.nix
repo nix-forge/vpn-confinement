@@ -187,6 +187,8 @@ in
       };
       # Host lookups go to the ISP resolver, as on a typical host.
       networking.nameservers = [ isp4 ];
+      # The host firewall is nftables, which the test restarts.
+      networking.nftables.enable = true;
       services.timesyncd.enable = false;
 
       environment.etc = keyFile "a" keys.a.private // keyFile "b" keys.b.private;
@@ -197,6 +199,7 @@ in
           wireguard.interface = "wg-a";
           dns.servers = [ tunnel.server4 ];
           publishToHost.tcp = [ 8080 ];
+          connectToHost.tcp = [ 9000 ];
         };
         b = {
           wireguard.interface = "wg-b";
@@ -239,6 +242,14 @@ in
         };
         web-a = web "a";
         web-b = web "b";
+        # Host services on loopback: namespace a may reach 9000, never 9001.
+        host-local = {
+          wantedBy = [ "multi-user.target" ];
+          serviceConfig.ExecStart = "${pkgs.writeShellScript "host-local" ''
+            ${pkgs.python3}/bin/python3 -m http.server 9001 --bind 127.0.0.1 --directory ${pkgs.emptyDirectory} &
+            exec ${pkgs.python3}/bin/python3 -m http.server 9000 --bind 127.0.0.1 --directory ${pkgs.emptyDirectory}
+          ''}";
+        };
       };
 
       # A policy change applied with switch-to-configuration.
@@ -350,7 +361,15 @@ in
           assert netns_inode("chatter-a", "a")
           assert client.succeed("systemctl show chatter-b -p MainPID --value") == b_pid
           report = json.loads(client.succeed("vpn-confinement-doctor b --json"))[0]
-          assert report["endpointPinningTablePresent"] and not report["issues"], report
+          assert report["endpointPinning"] == "match" and not report["problems"], report
+
+      with subtest("restarting host nftables leaves the namespaces and services running"):
+          pids = client.succeed("systemctl show -p MainPID --value chatter-a chatter-b")
+          tables = sorted(client.succeed("nft list tables").splitlines())
+          client.succeed("systemctl restart nftables.service")
+          assert sorted(client.succeed("nft list tables").splitlines()) == tables, "a host table was lost"
+          assert client.succeed("systemctl show -p MainPID --value chatter-a chatter-b") == pids, "services restarted"
+          wait_marker("a", present={"tunnel4", "dns"})
 
       with subtest("losing the tunnel or the namespace never falls back to another path"):
           host_if, ns_if = "${(hostLink "a").hostInterface}", "${(hostLink "a").nsInterface}"
@@ -395,10 +414,15 @@ in
           wait_marker("a", present={"tunnel4", "dns", "clearnet4"})
           assert client.succeed("systemctl show chatter-b -p MainPID --value") == b_pid
 
-      with subtest("host ingress reaches only published ports"):
+      with subtest("host links reach only declared ports"):
           client.succeed("curl -sf --max-time 3 http://${(hostLink "a").nsAddressIPv4}:8080 >/dev/null")
           client.succeed("curl -sf --max-time 3 http://${(hostLink "b").nsAddressIPv4}:8080 >/dev/null")
           client.fail("curl -sf --max-time 3 http://${(hostLink "a").nsAddressIPv4}:8081")
+          # connectToHost: a reaches host port 9000 at its own 127.0.0.1, and nothing else.
+          client.wait_until_succeeds("curl -sf --max-time 3 http://127.0.0.1:9001 >/dev/null")
+          client.succeed("ip netns exec a curl -sf --max-time 3 http://127.0.0.1:9000 >/dev/null")
+          client.fail("ip netns exec a curl -sf --max-time 3 http://127.0.0.1:9001")
+          client.fail("ip netns exec b curl -sf --max-time 3 http://127.0.0.1:9000")
 
       with subtest("everything the client sent was WireGuard or link control"):
           # Positive controls: unconfined host traffic must show up.

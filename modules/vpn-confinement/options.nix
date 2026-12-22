@@ -200,6 +200,13 @@ let
           derived.hostLink.nsAddressIPv4. Enables the host link.
         '';
 
+        connectToHost.tcp = ports ''
+          Host TCP ports that confined services reach at 127.0.0.1:<port> in
+          the namespace. systemd-socket-proxyd forwards each connection to the
+          same port on the host's 127.0.0.1, so the host service sees a local
+          client: one that trusts localhost grants it full access.
+        '';
+
         egress = {
           mode = option (types.enum [
             "allowAllTunnel"

@@ -17,16 +17,11 @@ let
     types
     ;
   cfg = config.services.vpnConfinement;
-  config' = config;
   vpnLib = import ./lib.nix { inherit lib; };
   vpnTypes = import ./types.nix { inherit lib; };
-  # NixOS loads NSS modules only through nscd, which confined services cannot
-  # reach. Loading nss-systemd in-process keeps DynamicUser and userdb names
-  # resolvable through the userdb socket without host DNS.
-  nssSystemd = pkgs.runCommand "vpn-confinement-nss-systemd" { } ''
-    mkdir -p $out/lib
-    ln -s ${config.systemd.package}/lib/libnss_systemd.so.2 $out/lib/
-  '';
+  audit = import ./service-audit.nix { inherit lib; };
+  users = lib.attrValues config.users.users;
+  nssSystemd = vpnLib.nssSystemd pkgs config.systemd.package;
 
   # Options and dependencies shared by services and sockets.
   attachment =
@@ -58,9 +53,7 @@ let
         })
         # Peers and their routes are set by separate units that the nixpkgs
         # target collects. Sockets must not wait for them (see below).
-        (mkIf (ns != null && kind == "service" && !config'.networking.wireguard.useNetworkd) {
-          after = [ "${wireguard}.target" ];
-        })
+        (mkIf (ns != null && kind == "service") { after = [ "${wireguard}.target" ]; })
       ]);
     };
 
@@ -85,6 +78,17 @@ let
     "-/var/lib/dhcpcd"
     "-/run/avahi-daemon"
     "-/run/tailscale"
+    # Login users' managers and session buses: systemd-run --user starts
+    # commands outside the namespace.
+    "-/run/user"
+    # Container and VM managers start workloads with the host network.
+    "-/run/docker.sock"
+    "-/run/docker"
+    "-/run/podman"
+    "-/run/libvirt"
+    "-/run/containerd"
+    "-/run/incus"
+    "-/var/lib/incus/unix.socket"
     # Nix daemon: fetches and builds use the host network.
     "-/nix/var/nix/daemon-socket"
     "-/nix/var/nix/gc-socket"
@@ -144,7 +148,7 @@ let
     };
 
   service =
-    { config, ... }:
+    { config, options, ... }:
     let
       name = config.vpn.namespace;
       ns = cfg.namespaces.${toString name} or null;
@@ -168,6 +172,19 @@ let
         InaccessiblePaths = hostPaths ++ optionals (!allowIPC) resolverPaths;
       };
       active = cfg.enable && config.vpn.enable && name != null;
+      # Raw definitions: reading the merged serviceConfig here would recurse.
+      defined =
+        key:
+        map (definition: definition.${key}.content or definition.${key}) (
+          builtins.filter (definition: definition ? ${key}) options.serviceConfig.definitions
+        );
+      # DynamicUser without User gets a UID no host process shares, unless a
+      # static account has the unit-derived name.
+      implicitUser = builtins.head (lib.splitString "@" (lib.removeSuffix ".service" config.name));
+      uniqueUid =
+        builtins.any audit.boolean (defined "DynamicUser")
+        && builtins.all (user: user == null || user == "") (defined "User")
+        && !builtins.any (account: account.name == implicitUser) users;
       bindTcp = ns.publishToHost.tcp ++ ns.ingress.fromTunnel.tcp;
       bindUdp = ns.ingress.fromTunnel.udp;
     in
@@ -187,16 +204,12 @@ let
           default = false;
           description = "Allow listeners only on the namespace's declared ingress ports.";
         };
+        # Deprecated; assertions.nix warns about it.
         extraAddressFamilies = mkOption {
           type = types.listOf vpnTypes.addressFamily;
           default = [ ];
-          description = ''
-            Address families added to RestrictAddressFamilies, together with
-            any the service sets itself. AF_PACKET, AF_VSOCK and AF_BLUETOOTH
-            are rejected in highAssurance or enforced namespaces because they
-            reach outside the namespace firewall. AF_NETLINK is allowed: it is
-            scoped to the namespace, and changes need CAP_NET_ADMIN.
-          '';
+          visible = false;
+          description = "Deprecated: serviceConfig.RestrictAddressFamilies merges with the module's list.";
         };
         sandbox = mkOption {
           type = types.attrsOf (types.listOf types.str);
@@ -224,6 +237,12 @@ let
             vpn.allowRoot = mkIf config.vpn.allowRootInHighAssurance true;
             serviceConfig = baseline // {
               NetworkNamespacePath = mkDefault "/run/netns/${name}";
+              # Hides host processes of the same user, whose /proc/<pid>/root
+              # and /proc/<pid>/net bypass the sandbox and the namespace. The
+              # main process becomes PID 1 and ignores signals it has no
+              # handler for, so a stop may wait for TimeoutStopSec. Unneeded
+              # for a unique UID; Type=forking daemons die with their PID 1.
+              PrivatePIDs = lib.mkOverride 1200 (!uniqueUid && !lib.elem "forking" (defined "Type"));
             };
           }
           (mkIf (ns != null) {

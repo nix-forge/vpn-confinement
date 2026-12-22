@@ -7,7 +7,7 @@ Three independent settings control strictness. Each covers a different axis.
 
 | Setting | Scope | Values | Controls |
 | --- | --- | --- | --- |
-| `securityProfile` | namespace | `balanced` (default), `highAssurance` | Network policy. `highAssurance` requires `egress.mode = "allowList"` with at least one CIDR, strict DNS, literal endpoints, file-based keys and installed peer routes. It rejects host resolver access, and per-unit risks need an explicit exception instead of a warning. |
+| `securityProfile` | namespace | `balanced` (default), `highAssurance` | Network policy. `highAssurance` sets `egress.mode = "allowList"` by default and requires at least one CIDR, strict DNS, literal endpoints, file-based keys and installed peer routes. It rejects host resolver access, and per-unit risks need an explicit exception instead of a warning. |
 | `servicePolicy` | namespace | `profile` (default), `enforced` | Service privilege validation. `enforced` requires `NoNewPrivileges`, no capabilities, verifiable commands and confined sockets, and rejects every per-unit exception. `profile` leaves these checks to the security profile. |
 | `vpn.hardeningProfile` | unit | `baseline` (default), `strict` | systemd sandbox preset. `strict` is the default under `highAssurance`. It does not change network policy. |
 

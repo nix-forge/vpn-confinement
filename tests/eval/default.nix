@@ -25,7 +25,6 @@ let
     hasInfix
     mapAttrsToList
     optional
-    optionals
     ;
 
   testPublicKey = "82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4=";
@@ -149,16 +148,9 @@ let
       warnings = collect config.warnings (item: item);
       label = name: "${batchName}/${name}";
 
-      # A rejected option value may fail at its type instead of an assertion.
-      typeRejected = lib.mapAttrs (
-        _: case: case ? option && !(tryEval (deepSeq (lib.getAttrFromPath case.option config) true)).success
-      ) batchCases;
-      anyTypeRejected = any (name: typeRejected.${name}) (attrNames batchCases);
-
       claims =
-        name: case: message:
-        anchored (case.anchor or "") message
-        && (typeRejected.${name} || any (phrase: hasInfix phrase message) (case.expect or [ ]));
+        case: message:
+        anchored (case.anchor or "") message && any (phrase: hasInfix phrase message) (case.expect or [ ]);
 
       caseErrors =
         name: case:
@@ -166,40 +158,27 @@ let
           anchor = case.anchor or "";
           inWarnings = phrase: any (w: anchored anchor w && hasInfix phrase w) warnings.values;
         in
-        optionals (!typeRejected.${name}) (
-          map (phrase: "${label name}: missing failed assertion containing ${builtins.toJSON phrase}") (
-            filter (phrase: !any (m: anchored anchor m && hasInfix phrase m) failed.values) (case.expect or [ ])
-          )
+        map (phrase: "${label name}: missing failed assertion containing ${builtins.toJSON phrase}") (
+          filter (phrase: !any (m: anchored anchor m && hasInfix phrase m) failed.values) (case.expect or [ ])
         )
         ++ map (phrase: "${label name}: missing warning containing ${builtins.toJSON phrase}") (
           filter (phrase: !inWarnings phrase) (case.warn or [ ])
         )
         ++ map (phrase: "${label name}: unexpected warning containing ${builtins.toJSON phrase}") (
           filter inWarnings (case.noWarn or [ ])
-        )
-        ++ optional (
-          typeRejected.${name} && !(case ? expect)
-        ) "${label name}: accepted case failed at its option type";
+        );
 
       unclaimed = filter (
-        message: !any (name: claims name batchCases.${name} message) (attrNames batchCases)
+        message: !any (case: claims case message) (lib.attrValues batchCases)
       ) failed.values;
     in
     if failed == null || warnings == null then
-      # Only a definition rejected by its type can explain this; every case
-      # must then be one.
-      concatMap (
-        name:
-        optional (
-          !typeRejected.${name}
-        ) "${label name}: unverifiable, the assertion or warning list failed to evaluate"
-      ) (attrNames batchCases)
-      ++ optional (batchCases == { }) "${batchName}: the assertion or warning list failed to evaluate"
+      [ "${batchName}: the assertion or warning list failed to evaluate" ]
     else
       concatMap (name: caseErrors name batchCases.${name}) (attrNames batchCases)
       ++ map (message: "${batchName}: failed assertion not claimed by any case: ${message}") unclaimed
       ++
-        optional (failed.thrown + warnings.thrown > 0 && !anyTypeRejected)
+        optional (failed.thrown + warnings.thrown > 0)
           "${batchName}: ${
             toString (failed.thrown + warnings.thrown)
           } assertions or warnings threw during evaluation"
@@ -207,9 +186,10 @@ let
 
   policyConfig = evalConfig policy.batch.modules;
   results =
-    import ./audit.nix {
+    import ./pure.nix {
       inherit lib;
       audit = import (module + "/vpn-confinement/service-audit.nix") { inherit lib; };
+      types = import (module + "/vpn-confinement/types.nix") { inherit lib; };
     }
     ++ lib.flatten (
       mapAttrsToList runBatch (

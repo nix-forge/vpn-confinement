@@ -1,5 +1,10 @@
 # Cross-option checks. Format checks live in the option types (types.nix).
-{ lib, config, ... }:
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
 let
   inherit (lib)
     all
@@ -81,6 +86,9 @@ let
       ipv6Addresses = (vpnLib.splitFamilies (wgConfig.ips or [ ])).ipv6;
       ipv6PeerRanges = (vpnLib.splitFamilies (concatMap (peer: peer.allowedIPs or [ ]) peers)).ipv6;
       socketNamespace = ns.wireguard.socketNamespace;
+      hostPortClash = lib.unique (
+        lib.intersectLists ns.connectToHost.tcp (ns.publishToHost.tcp ++ ns.ingress.fromTunnel.tcp)
+      );
     in
     {
       assertions = [
@@ -97,6 +105,24 @@ let
         (check (
           ns.wireguard.peer == null || (ns.wireguard.privateKeyFile != null && ns.wireguard.addresses != [ ])
         ) "${p}.wireguard.peer requires wireguard.privateKeyFile and wireguard.addresses.")
+        (check
+          (
+            ns.wireguard.peer == null
+            || ns.wireguard.privateKeyFile == null
+            || shared ? ${wg}
+            || (
+              wgConfig.privateKeyFile == ns.wireguard.privateKeyFile
+              && wgConfig.ips == ns.wireguard.addresses
+              &&
+                map (peer: { inherit (peer) publicKey endpoint; }) peers
+                == [ { inherit (ns.wireguard.peer) publicKey endpoint; } ]
+            )
+          )
+          "${p}.wireguard.peer is ignored because ${w} also sets privateKeyFile, ips or peers. Use either the wireguard.peer shorthand or ${w}, not both."
+        )
+        (check (hostPortClash == [ ])
+          "${p}.connectToHost.tcp ports ${concatStringsSep ", " (map toString hostPortClash)} are also listeners in publishToHost.tcp or ingress.fromTunnel.tcp. A port in the namespace cannot both reach a host service and accept connections; use different ports."
+        )
         (check (shared ? ${wg} || usable)
           "${p}.wireguard.interface = \"${wg}\", but ${w} has no peers or private key. Set ${p}.wireguard.{privateKeyFile, addresses, peer}, define ${w} (see examples/transmission.nix), or point wireguard.interface at the interface you defined."
         )
@@ -152,7 +178,7 @@ let
             "${p} requires ${w}.peers.*.endpoint to use a valid WireGuard endpoint syntax (IPv4:port, [IPv6]:port, or hostname:port)."
           )
           (check (!rejectedHostnames) (
-            "${p}: ${w} has the hostname peer endpoint ${concatStringsSep ", " hostnames}. Use the endpoint's IP address instead; resolve it once, for example with `getent ahosts ${
+            "${p}: ${w} has the hostname peer endpoint ${concatStringsSep ", " hostnames}. Use the endpoint's IP address instead; resolve it once, for example with `getent ahostsv4 ${
               lib.head (lib.splitString ":" (lib.head (hostnames ++ [ "" ])))
             }`."
             +
@@ -180,18 +206,9 @@ let
       );
 
       warnings =
-        optional (allowHostnames && hostnames != [ ])
-          "${p} uses hostname WireGuard peer endpoints on ${wg}. nixpkgs resolves them inside the confinement namespace, which works only through the host's nscd, so the host resolver sees the provider hostname. Literal IP endpoints avoid this."
-        ++ optional ns.dns.allowHostResolverIPC "${p}.dns.allowHostResolverIPC = true: confined services resolve names through host nscd, systemd-resolved or D-Bus, so lookups leave outside the tunnel."
-        ++
-          optional (!highAssurance && (wgConfig.privateKey or null) != null)
-            "${p} uses ${w}.privateKey. Inline WireGuard secrets land in the Nix store; prefer privateKeyFile or generatePrivateKeyFile."
-        ++
-          optional (!highAssurance && any (peer: (peer.presharedKey or null) != null) peers)
-            "${p} uses an inline ${w}.peers.*.presharedKey. Inline WireGuard secrets land in the Nix store; prefer presharedKeyFile."
-        ++
-          optional (!highAssurance && !(wgConfig.allowedIPsAsRoutes or true))
-            "${p} uses ${w}.allowedIPsAsRoutes = false. vpn-confinement expects WireGuard allowedIPs routes to exist inside the namespace; disabling them is advanced and can break reachability or fail-closed assumptions."
+        # The allow* opt-ins acknowledge their risk and add no warning.
+        optional (!highAssurance && !(wgConfig.allowedIPsAsRoutes or true))
+          "${p} uses ${w}.allowedIPsAsRoutes = false. vpn-confinement expects WireGuard allowedIPs routes to exist inside the namespace; disabling them is advanced and can break reachability or fail-closed assumptions."
         ++
           optional
             (
@@ -236,6 +253,12 @@ let
         "allowHostSockets"
       ];
       allowed = flag: !enforced && service.vpn.${flag};
+      hint =
+        flag:
+        if enforced then
+          "servicePolicy = enforced does not permit vpn.${flag}."
+        else
+          "Set vpn.${flag} = true to acknowledge the risk.";
       boundingSet = serviceConfig.CapabilityBoundingSet or null;
       emptyReset = value: builtins.isString value && lib.strings.trim value == "";
       clearsBoundingSet =
@@ -243,16 +266,11 @@ let
         || (builtins.isList boundingSet && boundingSet != [ ] && all emptyReset boundingSet);
       capabilities = audit.capabilities serviceConfig;
       extraCapabilities = lib.subtractLists [ "CAP_NET_BIND_SERVICE" ] capabilities;
-      hostSockets = audit.unconfinedSockets services sockets unitName;
+      hostSockets =
+        audit.unconfinedSockets services sockets unitName
+        ++ audit.hostPathAccess service.vpn.sandbox serviceConfig;
+      commands = audit.commandWarnings serviceConfig;
       families = audit.addressFamilies serviceConfig;
-      # Without a known namespace the module sets no families.
-      riskyFamilies = ns != null && (families.unrestricted || families.risky != [ ]);
-      familiesWarning = "${s}.serviceConfig.RestrictAddressFamilies ${
-        if families.unrestricted then
-          "is empty or a ~deny list, so it allows every address family"
-        else
-          "allows ${concatStringsSep ", " families.risky}"
-      }; these reach outside the namespace firewall or host-wide kernel state.";
       # Module sandbox entries that the final serviceConfig lacks.
       missing = lib.concatLists (
         mapAttrsToList (
@@ -262,7 +280,85 @@ let
           )
         ) service.vpn.sandbox
       );
+      # Units outside every namespace that run as the same static user.
+      sharedWith = lib.attrNames (
+        filterAttrs (
+          other: unit:
+          builtins.isString user
+          && user != ""
+          && (unit.serviceConfig.User or null) == user
+          && !unit.vpn.enable
+          && (unit.enable or true)
+          && !lib.hasPrefix "vpn-confinement-" other
+        ) services
+      );
+      groups = audit.privilegedGroups config.users.users service;
+      libraryPath = service.environment.LD_LIBRARY_PATH or null;
       interfaces = serviceConfig.RestrictNetworkInterfaces or [ ];
+      # Validated namespaces reject these; balanced namespaces warn. An
+      # exception flag allows the risk outside enforced and silences it.
+      risks =
+        map
+          (
+            risk:
+            if risk ? flag then
+              "${risk.message} ${hint risk.flag}"
+            else
+              risk.message
+              + lib.optionalString validated " highAssurance and servicePolicy = enforced reject this."
+          )
+          (
+            builtins.filter (risk: risk.when && !(risk ? flag && allowed risk.flag)) [
+              {
+                # Without a known namespace the module sets no families.
+                when = ns != null && (families.unrestricted || families.risky != [ ]);
+                message = "${s}.serviceConfig.RestrictAddressFamilies ${
+                  if families.unrestricted then
+                    "is empty or a ~deny list, so it allows every address family"
+                  else
+                    "allows ${concatStringsSep ", " families.risky}"
+                }; these reach outside the namespace firewall or host-wide kernel state. Use an allow list without AF_BLUETOOTH, AF_PACKET and AF_VSOCK.";
+              }
+              {
+                when = missing != [ ];
+                message = "${s} drops vpn-confinement sandbox entries from its final serviceConfig: ${concatStringsSep ", " missing}. Add to these lists instead of replacing them with mkForce.";
+              }
+              {
+                when = !root && audit.loginUser config.users.users service;
+                message = "${s} runs as login user ${toString (audit.accountName service)}, whose user manager (/run/user, systemd-run --user) runs commands outside the namespace. Use DynamicUser = true or a dedicated system user.";
+              }
+              {
+                # PrivatePIDs hides the other units' processes; shared files
+                # remain, as with any shared user (documented).
+                when = !root && sharedWith != [ ] && !audit.boolean (serviceConfig.PrivatePIDs or false);
+                message = "${s} shares User ${toString user} with units outside the namespace (${concatStringsSep ", " sharedWith}) with PrivatePIDs off, so it can reach their processes, which use the host network. Leave PrivatePIDs on, or give the confined service its own user.";
+              }
+              {
+                when = !root && groups != [ ];
+                message = "${s} runs with the privileged groups ${concatStringsSep ", " groups} (Group, SupplementaryGroups or the user's groups), which control the host or start containers outside the namespace. Remove them.";
+              }
+              {
+                when = !validated && audit.unsafeCapabilities serviceConfig;
+                flag = "allowUnsafeCapabilities";
+                message = "${s} grants ${concatStringsSep ", " capabilities}; these include capabilities that can leave confinement, or syntax the check cannot read.";
+              }
+              {
+                when = audit.boolean (serviceConfig.PermissionsStartOnly or false);
+                flag = "allowPrivilegedCommands";
+                message = "${s} sets PermissionsStartOnly, which runs lifecycle commands outside the sandbox. Move privileged setup into a separate trusted unit.";
+              }
+              {
+                when = commands != [ ];
+                flag = "allowPrivilegedCommands";
+                message = "${s} has ${concatStringsSep "; " commands}. Use a plain executable, or a separate trusted setup unit.";
+              }
+              {
+                when = hostSockets != [ ];
+                flag = "allowHostSockets";
+                message = "${s} reaches host sockets outside namespace ${toString name}: ${concatStringsSep ", " hostSockets}. Confine activation sockets to the same namespace, keep OpenFile= and Standard*=file: targets under /var/log or /var/lib, and do not bind paths the sandbox masks.";
+              }
+            ]
+          );
     in
     {
       assertions =
@@ -280,22 +376,11 @@ let
             )
             "${s} requires a literal User without systemd specifiers or whitespace for non-root validation. Set a dedicated non-root User or use DynamicUser without User."
           )
-          (check (allowed "allowRoot" || !root) (
-            "${s} is in namespace ${toString name} and must run non-root, because a root process can leave confinement through root-owned host files and IPC. Set serviceConfig.DynamicUser = true or a dedicated non-root serviceConfig.User"
-            + (
-              if enforced then
-                ". servicePolicy = enforced does not permit root exceptions."
-              else
-                ", or explicitly opt out with vpn.allowRoot = true."
-            )
-          ))
-          (check (!validated || !riskyFamilies)
-            "${familiesWarning} highAssurance and servicePolicy = enforced reject this. Use an allow list without AF_BLUETOOTH, AF_PACKET and AF_VSOCK, in the service and in vpn.extraAddressFamilies."
-          )
-          (check (!validated || missing == [ ])
-            "${s} drops vpn-confinement sandbox entries from its final serviceConfig: ${concatStringsSep ", " missing}. highAssurance and servicePolicy = enforced require them; add to these lists instead of replacing them with mkForce."
+          (check (allowed "allowRoot" || !root)
+            "${s} is in namespace ${toString name} and must run non-root, because a root process can leave confinement through root-owned host files and IPC. Set serviceConfig.DynamicUser = true or a dedicated non-root serviceConfig.User. ${hint "allowRoot"}"
           )
         ]
+        ++ optionals validated (map (check false) risks)
         ++ optionals enforced [
           (check (exceptions == [ ])
             "${s} has servicePolicy = enforced and rejects service exception flags: ${concatStringsSep ", " exceptions}. Remove these flags and satisfy the service checks."
@@ -319,52 +404,21 @@ let
           (check (service.vpn.allowUnsafeCapabilities || extraCapabilities == [ ])
             "${s} grants ${concatStringsSep ", " extraCapabilities}, which can undermine confinement. highAssurance allows only CAP_NET_BIND_SERVICE; remove the others or explicitly set vpn.allowUnsafeCapabilities = true."
           )
-        ]
-        ++ optionals validated [
-          (check
-            (allowed "allowPrivilegedCommands" || !audit.boolean (serviceConfig.PermissionsStartOnly or false))
-            "${s} requires PermissionsStartOnly to be unset or false. This legacy setting bypasses service sandboxing for lifecycle commands; move privileged setup into a separate trusted unit. ${
-              if enforced then
-                "servicePolicy = enforced does not permit command exceptions."
-              else
-                "highAssurance requires vpn.allowPrivilegedCommands = true to explicitly acknowledge this risk."
-            }"
-          )
-          (check (allowed "allowPrivilegedCommands" || audit.privilegedCommandPhases serviceConfig == [ ])
-            "${s} has ${concatStringsSep "; " (audit.commandWarnings serviceConfig)}. Use a plain executable without privileged prefixes, or a separate trusted setup unit. ${
-              if enforced then
-                "servicePolicy = enforced does not permit command exceptions."
-              else
-                "highAssurance rejects these commands unless vpn.allowPrivilegedCommands = true explicitly acknowledges the risk."
-            }"
-          )
-          (check (allowed "allowHostSockets" || hostSockets == [ ])
-            "${s} has unverified host activation or inherited sockets: ${concatStringsSep ", " hostSockets}. Confine the sockets to the same namespace${
-              if enforced then
-                ". servicePolicy = enforced does not permit host socket exceptions."
-              else
-                " or explicitly set vpn.allowHostSockets = true."
-            }"
-          )
         ];
 
       warnings =
-        optional (service.vpn.allowRoot && root)
-          "${s} runs as root with vpn.allowRoot = true. Root can leave confinement through root-owned host files and IPC; prefer serviceConfig.DynamicUser = true or a dedicated non-root serviceConfig.User."
+        optionals (!validated) risks
         ++ optional service.vpn.allowRootInHighAssurance "${s}.vpn.allowRootInHighAssurance is renamed to vpn.allowRoot, which applies in every profile; set vpn.allowRoot = true instead."
-        ++ optional (!validated && riskyFamilies) familiesWarning
-        # In validated namespaces an assertion reports these unless excepted.
+        ++
+          optional (service.vpn.extraAddressFamilies != [ ])
+            "${s}.vpn.extraAddressFamilies is deprecated: serviceConfig.RestrictAddressFamilies merges with the module's list, which already has AF_UNIX, AF_INET and, with ipv6.mode = \"tunnel\", AF_INET6. Move any other families there."
         ++
           optional
-            ((!validated || allowed "allowUnsafeCapabilities") && audit.unsafeCapabilities serviceConfig)
-            "${s} grants ${concatStringsSep ", " capabilities}, which include capabilities that can leave confinement or noncanonical capability syntax; a compromised process may bypass confinement."
-        # vpn.allowPrivilegedCommands acknowledges these commands.
-        ++ optionals (!validated && !service.vpn.allowPrivilegedCommands) (
-          map (warning: "${s} has ${warning}.") (audit.commandWarnings serviceConfig)
-        )
+            (!service.vpn.allowPrivilegedCommands && lib.toList (serviceConfig.ExecStart or [ ]) == [ ])
+            "${s} has no ExecStart in Nix; its command comes from a packaged unit (systemd.packages), which vpn-confinement cannot check. Review that unit's Exec and socket settings, or set vpn.allowPrivilegedCommands = true to acknowledge the risk."
         ++
-          optional (hostSockets != [ ])
-            "${s} inherits host or unverified sockets: ${concatStringsSep ", " hostSockets}. Those descriptors may communicate outside the VPN."
+          optional (libraryPath != null && !lib.hasInfix "vpn-confinement-nss-systemd" (toString libraryPath))
+            "${s}.environment.LD_LIBRARY_PATH replaces the module's nss-systemd path, so DynamicUser and userdb names no longer resolve inside the namespace. Append ${vpnLib.nssSystemd pkgs config.systemd.package}/lib to it."
         ++
           optional (interfaces != [ ] && interfaces != "")
             "${s}.RestrictNetworkInterfaces resolves interface names in the service manager's namespace and may block VPN traffic. Use namespace nftables for network policy.";
@@ -458,8 +512,10 @@ in
     (lib.mkIf cfg.enable {
       assertions = [
         (check
-          (all (name: builtins.match vpnLib.namespaceNamePattern name != null) (lib.attrNames cfg.namespaces))
-          "services.vpnConfinement.namespaces keys must begin and end with an alphanumeric character, contain only [A-Za-z0-9_.-], and be at most 64 characters."
+          (all (name: builtins.match vpnLib.namespaceNamePattern name != null && name != "init") (
+            lib.attrNames cfg.namespaces
+          ))
+          "services.vpnConfinement.namespaces keys must begin and end with an alphanumeric character, contain only [A-Za-z0-9_.-], and be at most 64 characters. \"init\" is reserved: nixpkgs WireGuard treats it as the host namespace."
         )
         (check (
           cfg.defaultNamespace == null || cfg.namespaces ? ${cfg.defaultNamespace}

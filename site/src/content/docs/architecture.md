@@ -25,7 +25,8 @@ connection cannot move to another interface when a route changes.
 with its namespace end already inside the namespace, after IPv6 is disabled
 there. Namespace input accepts only the host address on published TCP ports, and
 output carries only replies on those connections. The confined side cannot open
-connections to the host or the LAN.
+connections to the host or the LAN; for a host TCP service it needs, use
+[`connectToHost`](#connections-to-the-host).
 
 A small nftables table in the host namespace drops forwarded traffic to and from
 the host end of the veth. Only processes on the host itself can reach published
@@ -38,6 +39,14 @@ namespace name. Effective addresses and names are exported read-only under
 `namespaces.<name>.derived.hostLink`. Host network managers are told to leave
 both veth ends unmanaged.
 
+## Connections to the host
+
+For each `connectToHost.tcp` port, a socket unit listens on `127.0.0.1:<port>`
+inside the namespace and hands each connection to `systemd-socket-proxyd` in the
+host namespace, which connects to the host's `127.0.0.1:<port>`. The proxy runs
+as a dynamic user without capabilities and may reach only loopback addresses. No route or firewall rule
+changes.
+
 ## Service attachment
 
 Services and sockets opt in with `vpn.enable`. The module sets
@@ -47,26 +56,31 @@ rejects conflicting manual namespace settings. A unit that sets
 evaluation warning: it receives none of the module's checks, hardening or
 restart binding.
 
-Every confined service must run as a non-root user unless the unit sets
-`vpn.allowRoot`. Root with an empty capability set still owns root-owned host
-sockets and files, which is enough to start processes outside the namespace.
+Every confined service must run as a non-root user; see
+[Root and privileges](../guides/security-exceptions/#root-and-privileges).
 
 The baseline sandbox for every confined service:
 
 - drops all capabilities and sets `NoNewPrivileges`, `PrivateTmp` and read-only
   system and home directories;
-- sets `ProtectProc = "invisible"`, hiding other users' processes and their
-  `/proc/<pid>/net` views of host addresses;
+- sets `ProtectProc = "invisible"`, hiding other users' processes, and, for a
+  service whose user is not a unique `DynamicUser`, `PrivatePIDs`. The service
+  then sees only its own processes, so host processes of the same user and their
+  `/proc/<pid>` views of host addresses and filesystems are out of reach. Its
+  main process becomes PID 1 and must handle `SIGTERM`, or stopping waits for
+  `TimeoutStopSec`; set `PrivatePIDs = false` otherwise. `Type = "forking"`
+  services are skipped;
 - replaces `/run/systemd` with an empty read-only directory and binds back only
   the journal and notify sockets, the `DynamicUser` user database, the
   `sd_booted()` marker and the namespace's resolver files, so the service cannot
   ask the service manager or another systemd daemon to act for it;
-- makes known host daemon sockets inaccessible: the Nix daemon, Avahi,
-  Tailscale, NetworkManager, dhcpcd and, unless `dns.allowHostResolverIPC` is
-  set, the system bus and nscd;
+- makes known host daemon sockets inaccessible: user session buses and
+  managers under `/run/user`, the Nix daemon, container engines (Docker, Podman,
+  containerd, libvirt, Incus), Avahi, Tailscale, NetworkManager, dhcpcd and,
+  unless `dns.allowHostResolverIPC` is set, the system bus and nscd;
 - adds `AF_UNIX`, `AF_INET` and, when IPv6 is tunnelled, `AF_INET6` to
-  `RestrictAddressFamilies`. Families the service module lists itself and
-  `vpn.extraAddressFamilies` are merged in, and the result is
+  `RestrictAddressFamilies`. Families the service module lists itself are merged
+  in, and the result is
   [checked](../guides/security-exceptions/#address-families).
 
 Other host Unix sockets remain reachable through the filesystem; see the
@@ -86,14 +100,9 @@ In both DNS modes each service gets a generated `/etc/resolv.conf` and
 inaccessible. Name resolution therefore uses the namespace's configured servers
 through the tunnel.
 
-- `dns.mode = "strict"` (default) allows DNS only to `dns.servers` on port 53 and
-  drops other DNS ports (53, 853, 5353, 5355) on the tunnel.
-- `dns.mode = "compat"` removes the port restriction, so an application may
-  query other resolvers through the tunnel. Egress policy still applies to them;
-  `dns.servers` stay reachable.
-- `dns.allowHostResolverIPC = true` restores host resolver access; see
-  [Security exceptions](../guides/security-exceptions/#dns).
-
+`dns.mode = "strict"` (default) allows DNS only to `dns.servers` on port 53 and
+drops other DNS ports (53, 853, 5353, 5355) on the tunnel. For `compat` and
+`allowHostResolverIPC`, see [Security exceptions](../guides/security-exceptions/#dns).
 Encrypted DNS to an allowed tunnel destination is a resolver-choice limitation,
 not plaintext DNS leakage to the ISP.
 
@@ -103,8 +112,8 @@ not plaintext DNS leakage to the ISP.
 existing namespace of the same name, creates a fresh one, loads the nftables
 policy in one transaction, and only then adds the host link. If any step fails,
 the namespace is deleted and the unit fails. WireGuard starts after it; confined
-services and sockets use `After` and `BindsTo` on both units, and `PartOf`
-propagates a WireGuard restart to them. Services also start after
+services and sockets use `After` and `BindsTo` on both units, so stopping or
+restarting either one stops or restarts them too. Services also start after
 `wireguard-<interface>.target`, so peers and routes are in place. Unit names are
 stable and safe to order against.
 
@@ -131,9 +140,10 @@ endpoints. Pinning does not hide the endpoint or traffic patterns and is no
 defense against host root.
 
 The pinning table and the host-link forward table live in the host ruleset and
-are loaded after `nftables.service`; the pinning unit also restarts with it. A
-ruleset flush on reload still removes them, so evaluation warns when
-`networking.nftables.flushRuleset` is enabled alongside either one.
+are loaded after `nftables.service`. A host firewall restart leaves them and the
+confined services alone, but a full ruleset flush removes them, so evaluation
+warns when `networking.nftables.flushRuleset` is enabled alongside either one
+and the doctor reports a missing table.
 
 Hostname endpoints are resolved by the host resolver, outside the tunnel; see
 [Security exceptions](../guides/security-exceptions/#endpoints). With a

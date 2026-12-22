@@ -21,9 +21,9 @@ separate trust concerns. See [WireGuard limitations](https://www.wireguard.com/k
 | No fallback during outage or restart | Namespace routing, interface-scoped policy, `BindsTo` and `PartOf` | Reachability is not the same as systemd unit state |
 | DNS stays in the tunnel | Generated resolver files, blocked host resolver IPC, DNS port rules | Encrypted DNS through allowed tunnel egress can bypass resolver choice |
 | No IPv6 leak | IPv6 disabled by default via sysctls, nftables and address families | Tunnelled IPv6 needs a provider address and routes |
-| Host addresses stay hidden | `ProtectProc = "invisible"`, blocked network-manager and systemd sockets | Hostname, `/etc/machine-id` and same-UID host processes remain visible |
+| Host addresses stay hidden | `ProtectProc`, `PrivatePIDs` unless the UID is unique, blocked network-manager and systemd sockets | Hostname and `/etc/machine-id` remain visible |
 | Host ingress is explicit | Optional veth, host-source rules, forward drop in the host namespace | Replies to permitted connections can carry application data |
-| A compromised service has few privileges | Non-root required, no capabilities, systemd sandbox, `/run/systemd` allowlist | Upstream modules and user overrides can change effective settings |
+| A compromised service has few privileges | Non-root, unshared service user, no capabilities, systemd sandbox, `/run/systemd` allowlist | Upstream modules and user overrides can change effective settings |
 
 One namespace is one network trust domain. Services in the same namespace can
 communicate with one another. Use distinct service users and restricted
@@ -32,12 +32,21 @@ filesystem access as well.
 ## Host IPC
 
 Network namespaces do not isolate filesystem Unix sockets. The module blocks the
-ones known to act on the host's behalf (systemd daemons, the Nix daemon, the
-system bus, resolvers and network managers; see
-[Architecture](../architecture/#service-attachment)). Any other reachable host
-socket, such as a container engine, libvirt, a database or a proxy that makes
-outbound connections, is a path around the tunnel. Review sockets under `/run`
-and `/var/run` that a confined service user can open.
+ones known to act on the host's behalf (systemd daemons, user session buses, the
+Nix daemon, container engines, the system bus, resolvers and network managers;
+see [Architecture](../architecture/#service-attachment)). Any other reachable
+host socket, such as a database or a proxy that makes outbound connections, is a
+path around the tunnel. Review sockets under `/run` and `/var/run` that a
+confined service user can open. Descriptors that systemd opens before the
+sandbox applies are checked as
+[host sockets](../guides/security-exceptions/#host-sockets).
+
+The service user is part of the boundary. Anything that runs unconfined as the
+same user, such as a login session or another service, can read and write the
+same files and act on what the confined service leaves there. Evaluation flags
+login users, privileged groups and, without `PrivatePIDs`, users shared with
+unconfined units; see
+[Root and privileges](../guides/security-exceptions/#root-and-privileges).
 
 ## Profiles
 
@@ -48,37 +57,22 @@ defense.
 
 ## Explicit exceptions
 
-Each of these weakens a guarantee and is off by default; see
-[Security exceptions](../guides/security-exceptions/).
-
-- `dns.allowHostResolverIPC` can send name lookups through the host resolver,
-  outside the tunnel. Evaluation warns.
-- `dns.mode = "compat"` lets the service query other DNS servers through the
-  tunnel, subject to egress policy. It does not give access to the host resolver.
-- `wireguard.allowHostnameEndpoints` can reveal the provider hostname to the ISP
-  and disables endpoint pinning by default.
-- `vpn.allowRoot`, `vpn.allowUnsafeCapabilities`, `vpn.allowPrivilegedCommands`
-  and `vpn.allowHostSockets` accept settings that can act outside the namespace.
-- A host activation socket passed to a service remains a host-network socket.
-
-A permission to answer a host connection is not a claim that every byte the
-application produces passes through WireGuard. Keep host-facing administration
-local or protect it with authentication and TLS.
+Each [security exception](../guides/security-exceptions/) weakens a guarantee
+and is off by default. `connectToHost.tcp` also lets the service open
+connections to chosen host loopback ports, where the host application acts for
+it with whatever trust it gives local clients. Answering a host connection is
+not a claim that every byte the application produces passes through WireGuard:
+keep host-facing administration local, or protect it with authentication and
+TLS.
 
 ## Failure semantics
 
-Stopping a managed WireGuard or namespace unit stops its dependent services.
-Restarting WireGuard restarts previously active consumers. A remote outage can
-leave units active with traffic stalled; nothing switches to host networking.
-
-A policy change does not edit rules in place. It restarts the namespace unit,
-which stops its consumers and builds a fresh namespace with the new policy before
-they start again. A failed policy load leaves no namespace, so consumers cannot
-start.
-
-Deleting a namespace name does not destroy the namespace while a process still
-holds it; the firewall stays attached. Do not use it as a substitute for managed
-teardown.
+Stopping or restarting a managed WireGuard or namespace unit stops or restarts
+its confined services; a remote outage leaves them running with traffic
+stalled. Nothing switches to host networking. A policy change rebuilds the
+namespace instead of editing rules in place, and a failed policy load leaves no
+namespace for services to start in. See
+[Lifecycle](../architecture/#lifecycle).
 
 ## Evidence and non-goals
 

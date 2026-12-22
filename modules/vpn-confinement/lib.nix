@@ -169,6 +169,16 @@ in
     options edns0
   '';
 
+  # NixOS loads NSS modules only through nscd, which confined services cannot
+  # reach. units.nix puts this directory on LD_LIBRARY_PATH so nss-systemd
+  # resolves DynamicUser and userdb names in-process without host DNS.
+  nssSystemd =
+    pkgs: systemd:
+    pkgs.runCommand "vpn-confinement-nss-systemd" { } ''
+      mkdir -p $out/lib
+      ln -s ${systemd}/lib/libnss_systemd.so.2 $out/lib/
+    '';
+
   # Confined services cannot reach nscd. passwd and group also use
   # nss-systemd, which units.nix makes loadable in-process; hosts never leave
   # files and the namespace resolv.conf.

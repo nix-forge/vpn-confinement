@@ -51,7 +51,6 @@ let
     AmbientCapabilities = [ ];
     Type = "oneshot";
     RemainAfterExit = true;
-    RuntimeDirectoryMode = "0700";
   };
 
   netnsService =
@@ -76,7 +75,6 @@ let
           "CAP_NET_ADMIN"
           "CAP_SYS_ADMIN"
         ];
-        RuntimeDirectory = policy.runtimeDirectory;
       };
       # postStop (ExecStopPost) also runs after a failed start.
       script = ''
@@ -103,7 +101,6 @@ let
           ${ip} -n ${name} addr replace ${link.nsAddressIPv4}/30 dev ${link.nsInterface}
           ${ip} -n ${name} link set ${link.nsInterface} up
         ''}
-        ${inNamespace} ${pkgs.runtimeShell} -c ${lib.escapeShellArg policy.capture}
       '';
       postStop = ''
         ${removeHostLink}
@@ -122,12 +119,10 @@ let
       (bindTo (optional (source != null) (netnsUnit source)))
       {
         description = "Pin WireGuard endpoints of ${ns.wireguard.interface}";
-        # A host nftables restart or flush removes this table; restart with it.
+        # Load after host nftables. Not partOf it: a restart there would
+        # restart the tunnel and every confined service.
         after = [ "nftables.service" ];
-        partOf = [
-          (wireguardUnit ns)
-          "nftables.service"
-        ];
+        partOf = [ (wireguardUnit ns) ];
         serviceConfig =
           helperHardening
           // {
@@ -135,7 +130,6 @@ let
             ProtectSystem = "strict";
             ProtectHome = true;
             CapabilityBoundingSet = [ "CAP_NET_ADMIN" ];
-            RuntimeDirectory = policy.runtimeDirectory;
           }
           // lib.optionalAttrs (socketNamespace != null && socketNamespace != "init") {
             NetworkNamespacePath = "/run/netns/${socketNamespace}";
@@ -143,7 +137,6 @@ let
         script = ''
           set -eu
           ${nft} -f ${policy.file}
-          ${policy.capture}
         '';
         postStop = "${nft} delete table inet ${policy.table} >/dev/null 2>&1 || true";
       }
@@ -156,6 +149,63 @@ let
       ++ optional ns.wireguard.endpointPinning.enable (pinningUnit name)
       ++ optional (managedSocketNamespace ns != null) (netnsUnit (managedSocketNamespace ns))
     );
+
+  # connectToHost: a socket in the namespace whose connections
+  # systemd-socket-proxyd, in the host namespace, forwards to the same port
+  # on the host's 127.0.0.1.
+  hostPorts = lib.concatLists (
+    lib.mapAttrsToList (
+      name: ns:
+      map (port: {
+        inherit name ns;
+        port = toString port;
+        unit = "vpn-confinement-host@${name}-${toString port}";
+      }) (lib.unique ns.connectToHost.tcp)
+    ) namespaces
+  );
+  hostPortUnits = make: lib.listToAttrs (map (host: nameValuePair host.unit (make host)) hostPorts);
+  hostPortSocket =
+    host:
+    mkMerge [
+      (bindTo [ (netnsUnit host.name) ])
+      {
+        description = "Host TCP port ${host.port} in VPN confinement namespace ${host.name}";
+        # Listening before the tunnel, and so before confined services.
+        wantedBy = [ (wireguardUnit host.ns) ];
+        before = [
+          (wireguardUnit host.ns)
+          "shutdown.target"
+        ];
+        conflicts = [ "shutdown.target" ];
+        unitConfig.DefaultDependencies = false;
+        socketConfig = {
+          ListenStream = "127.0.0.1:${host.port}";
+          NetworkNamespacePath = "/run/netns/${host.name}";
+        };
+      }
+    ];
+  hostPortProxy = host: {
+    description = "Forward namespace ${host.name} connections to host port ${host.port}";
+    # A new namespace needs a new listener; stop with the old one.
+    bindsTo = [ "${host.unit}.socket" ];
+    after = [ "${host.unit}.socket" ];
+    # DynamicUser implies NoNewPrivileges and a read-only file system.
+    serviceConfig = {
+      ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd 127.0.0.1:${host.port}";
+      DynamicUser = true;
+      CapabilityBoundingSet = "";
+      PrivateDevices = true;
+      ProtectProc = "invisible";
+      RestrictAddressFamilies = [
+        "AF_UNIX"
+        "AF_INET"
+        "AF_INET6"
+      ];
+      IPAddressAllow = "localhost";
+      IPAddressDeny = "any";
+      SystemCallFilter = [ "@system-service" ];
+    };
+  };
 
   wireguardInterface =
     name: ns:
@@ -206,7 +256,9 @@ in
       (mapAttrs' (
         name: ns: nameValuePair "wireguard-${ns.wireguard.interface}" (wireguardService name ns)
       ) namespaces)
+      (hostPortUnits hostPortProxy)
     ];
+    systemd.sockets = hostPortUnits hostPortSocket;
     networking.wireguard.interfaces = mapAttrs' (
       name: ns: nameValuePair ns.wireguard.interface (wireguardInterface name ns)
     ) namespaces;
