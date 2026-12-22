@@ -1,3 +1,5 @@
+# The workflow and job names are kept as required-check identifiers; the target
+# now fuzzes the doctor's process-root path resolver.
 name: Fuzz nft policy diagnostics
 on:
   pull_request:
@@ -23,7 +25,7 @@ jobs:
           persist-credentials: false
       - uses: nix-forge/ci/actions/fuzz-atheris@4ab5625bc19dccae2adc7e1dcfb0c5d3661892f4 # v2.14.0
         with:
-          target: fuzz/nft_policy_fuzzer.py
+          target: fuzz/doctor_fuzzer.py
   queue-completion:
     continue-on-error: true
     name: Queue completion callback

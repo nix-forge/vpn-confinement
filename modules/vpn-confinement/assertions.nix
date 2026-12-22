@@ -86,6 +86,7 @@ let
       ipv6Addresses = (vpnLib.splitFamilies (wgConfig.ips or [ ])).ipv6;
       ipv6PeerRanges = (vpnLib.splitFamilies (concatMap (peer: peer.allowedIPs or [ ]) peers)).ipv6;
       socketNamespace = ns.wireguard.socketNamespace;
+      hostResolverPorts = lib.intersectLists [ 53 853 ] ns.connectToHost.tcp;
       hostPortClash = lib.unique (
         lib.intersectLists ns.connectToHost.tcp (ns.publishToHost.tcp ++ ns.ingress.fromTunnel.tcp)
       );
@@ -122,6 +123,13 @@ let
         )
         (check (hostPortClash == [ ])
           "${p}.connectToHost.tcp ports ${concatStringsSep ", " (map toString hostPortClash)} are also listeners in publishToHost.tcp or ingress.fromTunnel.tcp. A port in the namespace cannot both reach a host service and accept connections; use different ports."
+        )
+        (check (hostResolverPorts == [ ] || ns.dns.allowHostResolverIPC)
+          "${p}.connectToHost.tcp includes the resolver ports ${concatStringsSep ", " (map toString hostResolverPorts)}: a host resolver reached through them resolves names outside the tunnel and bypasses dns.mode = \"strict\". Remove them${
+            lib.optionalString (
+              !highAssurance
+            ) ", or set dns.allowHostResolverIPC = true to accept host name resolution"
+          }."
         )
         (check (shared ? ${wg} || usable)
           "${p}.wireguard.interface = \"${wg}\", but ${w} has no peers or private key. Set ${p}.wireguard.{privateKeyFile, addresses, peer}, define ${w} (see examples/transmission.nix), or point wireguard.interface at the interface you defined."
@@ -246,12 +254,7 @@ let
       serviceConfig = service.serviceConfig or { };
       user = serviceConfig.User or null;
       root = audit.runsAsRoot config.users.users service;
-      exceptions = builtins.filter (flag: service.vpn.${flag}) [
-        "allowRoot"
-        "allowUnsafeCapabilities"
-        "allowPrivilegedCommands"
-        "allowHostSockets"
-      ];
+      exceptions = builtins.filter (flag: service.vpn.${flag}) audit.exceptionFlags;
       allowed = flag: !enforced && service.vpn.${flag};
       hint =
         flag:
@@ -280,16 +283,15 @@ let
           )
         ) service.vpn.sandbox
       );
-      # Units outside every namespace that run as the same static user.
+      # Units outside this namespace that run as the same account: User=,
+      # or the DynamicUser name that template instances and User= share.
+      account = audit.accountName service;
       sharedWith = lib.attrNames (
         filterAttrs (
-          other: unit:
-          builtins.isString user
-          && user != ""
-          && (unit.serviceConfig.User or null) == user
-          && !unit.vpn.enable
-          && (unit.enable or true)
-          && !lib.hasPrefix "vpn-confinement-" other
+          _: unit:
+          (unit.enable or true)
+          && !(unit.vpn.enable && unit.vpn.namespace == name)
+          && audit.accountName unit == account
         ) services
       );
       groups = audit.privilegedGroups config.users.users service;
@@ -325,13 +327,17 @@ let
               }
               {
                 when = !root && audit.loginUser config.users.users service;
-                message = "${s} runs as login user ${toString (audit.accountName service)}, whose user manager (/run/user, systemd-run --user) runs commands outside the namespace. Use DynamicUser = true or a dedicated system user.";
+                message = "${s} runs as login user ${toString account}, whose user manager (/run/user, systemd-run --user) runs commands outside the namespace. Use DynamicUser = true or a dedicated system user.";
               }
               {
                 # PrivatePIDs hides the other units' processes; shared files
                 # remain, as with any shared user (documented).
                 when = !root && sharedWith != [ ] && !audit.boolean (serviceConfig.PrivatePIDs or false);
-                message = "${s} shares User ${toString user} with units outside the namespace (${concatStringsSep ", " sharedWith}) with PrivatePIDs off, so it can reach their processes, which use the host network. Leave PrivatePIDs on, or give the confined service its own user.";
+                message = "${s} shares the account ${toString account} with units outside the namespace (${concatStringsSep ", " sharedWith}) and runs with PrivatePIDs off, so it can reach their processes, which use another network. Leave PrivatePIDs on, or give the confined service its own user.";
+              }
+              {
+                when = toString (serviceConfig.PAMName or "") != "";
+                message = "${s} sets PAMName, which opens a login session for its user and can start that user's manager (user@.service) outside the namespace. Remove PAMName.";
               }
               {
                 when = !root && groups != [ ];
@@ -520,6 +526,9 @@ in
         (check (
           cfg.defaultNamespace == null || cfg.namespaces ? ${cfg.defaultNamespace}
         ) "services.vpnConfinement.defaultNamespace must exist in services.vpnConfinement.namespaces.")
+        (check (namespaces == { } || !config.networking.wireguard.useNetworkd)
+          "services.vpnConfinement moves WireGuard interfaces into namespaces, which only the scripted WireGuard backend supports; set networking.wireguard.useNetworkd = false. Host networking can stay on systemd-networkd."
+        )
         (unique "WireGuard and host-link interface names" (
           lib.attrNames interfaceUsers
           ++ concatMap (

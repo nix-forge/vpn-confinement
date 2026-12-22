@@ -75,9 +75,15 @@ warning before switching.
   container engine sockets, Avahi, Tailscale, NetworkManager and dhcpcd, plus
   the system bus and nscd unless `dns.allowHostResolverIPC` is set, are
   inaccessible. A service that used one of them fails at the point of use.
-- Confined services with a static or named user run with `PrivatePIDs`. A main
-  process that ignores `SIGTERM` as PID 1 now stops only after
-  `TimeoutStopSec`; set `PrivatePIDs = false` for it.
+- Confined services run with `PrivatePIDs` unless they have a dynamic user
+  whose name no static account or other unit uses. A main process that ignores `SIGTERM` as PID 1 now
+  stops only after `TimeoutStopSec`; set `PrivatePIDs = false` for it, which
+  evaluation then flags if another unit shares the account.
+- `PAMName` on a confined service is flagged like a login user.
+- `connectToHost.tcp` ports 53 and 853 fail evaluation unless
+  `dns.allowHostResolverIPC` is set.
+- `networking.wireguard.useNetworkd = true` fails evaluation while a namespace
+  is enabled; the module needs the scripted WireGuard backend.
 - Confined services (not sockets) start after `wireguard-<interface>.target`,
   so peers and routes are in place.
 - The firewall tables no longer need Linux 6.3 or later.

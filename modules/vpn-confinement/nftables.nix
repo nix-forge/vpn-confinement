@@ -1,8 +1,5 @@
 # nftables rulesets. Each file replaces its table in one transaction.
-{
-  lib,
-  pkgs ? null,
-}:
+{ lib, pkgs }:
 let
   inherit (lib) concatStringsSep optional optionals;
   vpnLib = import ./lib.nix { inherit lib; };
@@ -57,7 +54,7 @@ let
         );
       ipv6Drop = optional (!ipv6) "meta nfproto ipv6 drop";
     in
-    table "vpnc" ''
+    ''
       ${lib.optionalString allowList (
         intervalSet "allowed_ipv4" "ipv4_addr" cidrs.ipv4
         + lib.optionalString ipv6 (intervalSet "allowed_ipv6" "ipv6_addr" cidrs.ipv6)
@@ -114,18 +111,16 @@ let
 
   # Host namespace: only locally originated host traffic may use the host
   # link. Forwarded traffic (containers, VMs, routed peers) is dropped.
-  hostLinkRules = name: ns: ''
-    ${table (vpnLib.hostLinkTableName name) ''
-      chain forward {
-          type filter hook forward priority filter - 1; policy accept;
-          iifname "${ns.derived.hostLink.hostInterface}" drop
-          oifname "${ns.derived.hostLink.hostInterface}" drop
-        }
-    ''}
+  hostLinkRules = ns: ''
+    chain forward {
+        type filter hook forward priority filter - 1; policy accept;
+        iifname "${ns.derived.hostLink.hostInterface}" drop
+        oifname "${ns.derived.hostLink.hostInterface}" drop
+      }
   '';
 
   endpointRules =
-    name: ns: wgConfig:
+    ns: wgConfig:
     let
       mark = toString ns.wireguard.endpointPinning.fwMark;
       endpoints = builtins.filter (endpoint: endpoint != null) (
@@ -134,7 +129,7 @@ let
         )
       );
     in
-    table (vpnLib.endpointTableName name) ''
+    ''
       chain output {
           type filter hook output priority filter; policy accept;
           ${lines (
@@ -147,16 +142,16 @@ let
         }
     '';
 
-  policy = name: kind: table: rules: {
-    inherit table;
-    file = pkgs.writeText "vpn-confinement-${name}-${kind}.nft" rules;
+  # The table name and a store file that replaces that table.
+  policy = name: kind: tableName: body: {
+    table = tableName;
+    file = pkgs.writeText "vpn-confinement-${name}-${kind}.nft" (table tableName body);
   };
 in
 {
-  inherit namespaceRules hostLinkRules endpointRules;
   namespace = name: ns: policy name "namespace" "vpnc" (namespaceRules ns);
   endpoint =
     name: ns: wgConfig:
-    policy name "endpoint" (vpnLib.endpointTableName name) (endpointRules name ns wgConfig);
-  hostLink = name: ns: pkgs.writeText "vpn-confinement-${name}-host-link.nft" (hostLinkRules name ns);
+    policy name "endpoint" (vpnLib.endpointTableName name) (endpointRules ns wgConfig);
+  hostLink = name: ns: policy name "host-link" (vpnLib.hostLinkTableName name) (hostLinkRules ns);
 }

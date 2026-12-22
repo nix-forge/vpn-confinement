@@ -17,16 +17,6 @@ let
   # Whether an ExecStart value gets the command warning: a privileged
   # prefix or syntax the check cannot read.
   risk = command: audit.commandWarnings { ExecStart = command; } != [ ];
-  fields = [
-    "ExecCondition"
-    "ExecStartPre"
-    "ExecStart"
-    "ExecStartPost"
-    "ExecReload"
-    "ExecReloadPost"
-    "ExecStop"
-    "ExecStopPost"
-  ];
   prefixes = [
     "+"
     "!"
@@ -197,7 +187,7 @@ lib.concatLists [
     expect "privileged phase of ${field}" (
       prefix: audit.privilegedCommandPhases { ${field} = "${prefix}/bin/true"; }
     ) [ field ] prefixes
-  ) fields)
+  ) audit.commandFields)
   (expect "risk" risk true (
     map (p: "${p}/bin/true") prefixes
     ++ [
@@ -329,6 +319,12 @@ lib.concatLists [
         "-/run/nscd/socket"
         "/run:/hostrun"
         "%t/user:/u"
+        # /var/run is /run; /proc/<pid>/root reaches any process's files.
+        "/var/run/nscd/socket:/srv/nscd"
+        "/var/run/dbus/system_bus_socket:/srv/bus"
+        "/run/:/srv/run"
+        "/proc/1/root/run/dbus:/srv/dbus"
+        "/:/host"
       ];
       BindPaths = [ "/run/systemd/private:/srv/private" ];
     }
@@ -343,6 +339,7 @@ lib.concatLists [
       BindReadOnlyPaths = [
         "/etc/ssl/certs"
         "/run:/run"
+        "/var/run:/run"
         "/nix/store/x-resolv:/run/systemd/resolve/stub-resolv.conf"
       ];
     }

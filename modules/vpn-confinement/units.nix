@@ -20,6 +20,7 @@ let
   vpnLib = import ./lib.nix { inherit lib; };
   vpnTypes = import ./types.nix { inherit lib; };
   audit = import ./service-audit.nix { inherit lib; };
+  services = lib.attrValues config.systemd.services;
   users = lib.attrValues config.users.users;
   nssSystemd = vpnLib.nssSystemd pkgs config.systemd.package;
 
@@ -56,50 +57,6 @@ let
         (mkIf (ns != null && kind == "service") { after = [ "${wireguard}.target" ]; })
       ]);
     };
-
-  # /run/systemd holds host IPC: the service manager, networkd and its
-  # address reports, resolved, hostnamed, machined and more. Confined
-  # services get an empty read-only /run/systemd with only these sockets.
-  runSystemd = [
-    "-/run/systemd/journal/socket"
-    "-/run/systemd/journal/stdout"
-    "-/run/systemd/journal/dev-log" # target of /dev/log
-    "-/run/systemd/notify"
-    "-/run/systemd/system" # sd_booted()
-    "-/run/systemd/userdb/io.systemd.DynamicUser" # nss-systemd
-  ];
-  # Known host sockets and state outside /run/systemd. Other host Unix
-  # sockets stay reachable; a list cannot be complete.
-  hostPaths = [
-    # Host network identity: addresses, leases and link state.
-    "-/run/NetworkManager"
-    "-/var/lib/NetworkManager"
-    "-/run/dhcpcd"
-    "-/var/lib/dhcpcd"
-    "-/run/avahi-daemon"
-    "-/run/tailscale"
-    # Login users' managers and session buses: systemd-run --user starts
-    # commands outside the namespace.
-    "-/run/user"
-    # Container and VM managers start workloads with the host network.
-    "-/run/docker.sock"
-    "-/run/docker"
-    "-/run/podman"
-    "-/run/libvirt"
-    "-/run/containerd"
-    "-/run/incus"
-    "-/var/lib/incus/unix.socket"
-    # Nix daemon: fetches and builds use the host network.
-    "-/nix/var/nix/daemon-socket"
-    "-/nix/var/nix/gc-socket"
-    "-/nix/var/determinate"
-  ];
-  # Host resolver IPC outside /run/systemd.
-  resolverPaths = [
-    "-/run/nscd"
-    "-/run/dbus"
-    "-/var/run/dbus"
-  ];
 
   # Weaker than mkDefault, so a service module's own defaults win.
   baseline = lib.mapAttrs (_: lib.mkOverride 1200) {
@@ -152,39 +109,40 @@ let
     let
       name = config.vpn.namespace;
       ns = cfg.namespaces.${toString name} or null;
-      allowIPC = ns.dns.allowHostResolverIPC;
-      resolvConf = pkgs.writeText "vpn-confinement-${name}.resolv.conf" (vpnLib.renderResolvConf ns.dns);
+      resolvConf = vpnLib.resolvConf pkgs name ns.dns;
       nsswitchConf = pkgs.writeText "vpn-confinement-nsswitch.conf" vpnLib.nsswitchConf;
       # systemd-resolved replaces its files by rename, which would detach a
       # bind mount on them. The /run/systemd tmpfs keeps the namespace files
       # in place, also where /etc/resolv.conf links into it.
-      sandbox = {
-        TemporaryFileSystem = [ "/run/systemd:ro" ];
+      ipc = vpnLib.ipcSandbox ns.dns.allowHostResolverIPC;
+      sandbox = ipc // {
         BindReadOnlyPaths =
-          runSystemd
-          ++ optionals allowIPC [ "-/run/systemd/resolve/io.systemd.Resolve" ]
+          ipc.BindReadOnlyPaths
           ++ map (target: "${resolvConf}:${target}") [
             "/etc/resolv.conf"
             "/run/systemd/resolve/stub-resolv.conf"
             "/run/systemd/resolve/resolv.conf"
           ]
           ++ [ "${nsswitchConf}:/etc/nsswitch.conf" ];
-        InaccessiblePaths = hostPaths ++ optionals (!allowIPC) resolverPaths;
       };
       active = cfg.enable && config.vpn.enable && name != null;
-      # Raw definitions: reading the merged serviceConfig here would recurse.
+      # Raw definitions: reading a merged serviceConfig here would recurse.
       defined =
         key:
         map (definition: definition.${key}.content or definition.${key}) (
           builtins.filter (definition: definition ? ${key}) options.serviceConfig.definitions
         );
-      # DynamicUser without User gets a UID no host process shares, unless a
-      # static account has the unit-derived name.
-      implicitUser = builtins.head (lib.splitString "@" (lib.removeSuffix ".service" config.name));
+      dynamic = builtins.any audit.boolean (defined "DynamicUser");
+      implicitUser = audit.unitUser config.name;
+      # Only DynamicUser without User gets a UID no host process shares,
+      # unless a static account or another unit uses the same name.
       uniqueUid =
-        builtins.any audit.boolean (defined "DynamicUser")
+        dynamic
         && builtins.all (user: user == null || user == "") (defined "User")
-        && !builtins.any (account: account.name == implicitUser) users;
+        && !builtins.any (account: account.name == implicitUser) users
+        && !builtins.any (
+          unit: unit.name != config.name && lib.elem implicitUser unit.vpn.accountNames
+        ) services;
       bindTcp = ns.publishToHost.tcp ++ ns.ingress.fromTunnel.tcp;
       bindUdp = ns.ingress.fromTunnel.udp;
     in
@@ -211,6 +169,12 @@ let
           visible = false;
           description = "Deprecated: serviceConfig.RestrictAddressFamilies merges with the module's list.";
         };
+        accountNames = mkOption {
+          type = types.listOf types.str;
+          internal = true;
+          readOnly = true;
+          description = "Account names this unit may run as, read from its definitions: each User and, with DynamicUser, the unit-derived name.";
+        };
         sandbox = mkOption {
           type = types.attrsOf (types.listOf types.str);
           internal = true;
@@ -231,7 +195,12 @@ let
       };
 
       config = mkMerge [
-        { vpn.sandbox = if active && ns != null then sandbox else { }; }
+        {
+          vpn.sandbox = if active && ns != null then sandbox else { };
+          vpn.accountNames =
+            builtins.filter (user: builtins.isString user && user != "") (defined "User")
+            ++ optionals dynamic [ implicitUser ];
+        }
         (mkIf active (mkMerge [
           {
             vpn.allowRoot = mkIf config.vpn.allowRootInHighAssurance true;
@@ -242,6 +211,7 @@ let
               # main process becomes PID 1 and ignores signals it has no
               # handler for, so a stop may wait for TimeoutStopSec. Unneeded
               # for a unique UID; Type=forking daemons die with their PID 1.
+              # assertions.nix checks the result against every other unit.
               PrivatePIDs = lib.mkOverride 1200 (!uniqueUid && !lib.elem "forking" (defined "Type"));
             };
           }

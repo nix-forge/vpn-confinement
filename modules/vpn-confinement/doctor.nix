@@ -8,27 +8,10 @@ let
   cfg = config.services.vpnConfinement;
   policies = import ./nftables.nix { inherit lib pkgs; };
   vpnLib = import ./lib.nix { inherit lib; };
+  audit = import ./service-audit.nix { inherit lib; };
   namespaces = lib.filterAttrs (_: ns: ns.enable) cfg.namespaces;
   members =
     name: units: lib.filterAttrs (_: unit: unit.vpn.enable && unit.vpn.namespace == name) units;
-  # The generated file the module binds over /etc/resolv.conf, or null.
-  resolvConfSource =
-    unit:
-    lib.findFirst (source: source != null) null (
-      map (
-        path:
-        let
-          found = builtins.match "-?([^: ]+):/etc/resolv[.]conf(:[^ ]*)?" path;
-        in
-        if found == null then null else builtins.head found
-      ) (lib.concatMap (lib.splitString " ") (lib.toList (unit.serviceConfig.BindReadOnlyPaths or [ ])))
-    );
-  serviceExceptions = [
-    "allowRoot"
-    "allowUnsafeCapabilities"
-    "allowPrivilegedCommands"
-    "allowHostSockets"
-  ];
   manifest = pkgs.writeText "vpn-confinement-diagnostics.json" (
     builtins.toJSON {
       namespaces = lib.mapAttrs (
@@ -56,12 +39,11 @@ let
             forwardTable = if hostLink.enable then vpnLib.hostLinkTableName name else null;
           };
           hostPorts = lib.unique ns.publishToHost.tcp;
-          hostConnections = lib.unique (ns.connectToHost.tcp or [ ]);
           # The rulesets the module loads; the doctor compares live tables with them.
           tables = {
             namespace = "${(policies.namespace name ns).file}";
             endpoint = if pinning.enable then "${(policies.endpoint name ns wg).file}" else null;
-            hostLink = if hostLink.enable then "${policies.hostLink name ns}" else null;
+            hostLink = if hostLink.enable then "${(policies.hostLink name ns).file}" else null;
           };
           endpointTable = vpnLib.endpointTableName name;
           socketNamespace = ns.wireguard.socketNamespace;
@@ -74,7 +56,9 @@ let
             keyHash = builtins.hashString "sha256" peer.publicKey;
             inherit (peer) allowedIPs;
           }) (wg.peers or [ ]);
-          services = lib.mapAttrs (_: resolvConfSource) services;
+          services = lib.attrNames services;
+          # Every confined service must see this file as /etc/resolv.conf.
+          resolvConf = "${vpnLib.resolvConf pkgs name ns.dns}";
           sockets = lib.attrNames (members name config.systemd.sockets);
           # Other sockets that listen in the namespace, such as connectToHost.
           helperSockets = lib.attrNames (
@@ -88,11 +72,15 @@ let
             ++ lib.optional ns.wireguard.allowHostnameEndpoints "wireguard.allowHostnameEndpoints"
             ++ lib.optional (ns.dns.mode == "compat") ''dns.mode = "compat"''
             ++ lib.optional ns.dns.allowHostResolverIPC "dns.allowHostResolverIPC"
+            ++ map (
+              port:
+              "connectToHost.tcp ${toString port}: reaches the host's 127.0.0.1:${toString port}, outside the tunnel and egress policy"
+            ) (lib.unique ns.connectToHost.tcp)
             ++ lib.concatLists (
               lib.mapAttrsToList (
                 service: unit:
                 map (option: "${service}: vpn.${option}") (
-                  builtins.filter (option: unit.vpn.${option} or false) serviceExceptions
+                  builtins.filter (option: unit.vpn.${option}) audit.exceptionFlags
                 )
               ) services
             );

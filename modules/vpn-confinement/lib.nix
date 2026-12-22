@@ -163,11 +163,63 @@ in
     ipv6 = builtins.filter (value: isIpv6 (elemAt (splitString "/" value) 0)) values;
   };
 
-  renderResolvConf = dns: ''
-    ${concatMapStringsSep "\n" (server: "nameserver ${server}") dns.servers}
-    ${lib.optionalString (dns.search != [ ]) "search ${concatStringsSep " " dns.search}"}
-    options edns0
-  '';
+  # One file per namespace: units.nix binds it and the doctor compares it.
+  resolvConf =
+    pkgs: name: dns:
+    pkgs.writeText "vpn-confinement-${name}.resolv.conf" ''
+      ${concatMapStringsSep "\n" (server: "nameserver ${server}") dns.servers}
+      ${lib.optionalString (dns.search != [ ]) "search ${concatStringsSep " " dns.search}"}
+      options edns0
+    '';
+
+  # Host IPC masks for confined services and connectToHost proxies.
+  # /run/systemd holds host IPC: the service manager, networkd and its
+  # address reports, resolved, hostnamed, machined and more. Units get an
+  # empty read-only /run/systemd with only the sockets listed here.
+  ipcSandbox = allowResolverIPC: {
+    TemporaryFileSystem = [ "/run/systemd:ro" ];
+    BindReadOnlyPaths = [
+      "-/run/systemd/journal/socket"
+      "-/run/systemd/journal/stdout"
+      "-/run/systemd/journal/dev-log" # target of /dev/log
+      "-/run/systemd/notify"
+      "-/run/systemd/system" # sd_booted()
+      "-/run/systemd/userdb/io.systemd.DynamicUser" # nss-systemd
+    ]
+    ++ lib.optional allowResolverIPC "-/run/systemd/resolve/io.systemd.Resolve";
+    # Known host sockets and state outside /run/systemd. Other host Unix
+    # sockets stay reachable; a list cannot be complete.
+    InaccessiblePaths = [
+      # Host network identity: addresses, leases and link state.
+      "-/run/NetworkManager"
+      "-/var/lib/NetworkManager"
+      "-/run/dhcpcd"
+      "-/var/lib/dhcpcd"
+      "-/run/avahi-daemon"
+      "-/run/tailscale"
+      # Login users' managers and session buses: systemd-run --user starts
+      # commands outside the namespace.
+      "-/run/user"
+      # Container and VM managers start workloads with the host network.
+      "-/run/docker.sock"
+      "-/run/docker"
+      "-/run/podman"
+      "-/run/libvirt"
+      "-/run/containerd"
+      "-/run/incus"
+      "-/var/lib/incus/unix.socket"
+      # Nix daemon: fetches and builds use the host network.
+      "-/nix/var/nix/daemon-socket"
+      "-/nix/var/nix/gc-socket"
+      "-/nix/var/determinate"
+    ]
+    # Host resolver IPC outside /run/systemd.
+    ++ lib.optionals (!allowResolverIPC) [
+      "-/run/nscd"
+      "-/run/dbus"
+      "-/var/run/dbus"
+    ];
+  };
 
   # NixOS loads NSS modules only through nscd, which confined services cannot
   # reach. units.nix puts this directory on LD_LIBRARY_PATH so nss-systemd

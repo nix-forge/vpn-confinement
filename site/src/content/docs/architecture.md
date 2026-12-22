@@ -43,9 +43,11 @@ both veth ends unmanaged.
 
 For each `connectToHost.tcp` port, a socket unit listens on `127.0.0.1:<port>`
 inside the namespace and hands each connection to `systemd-socket-proxyd` in the
-host namespace, which connects to the host's `127.0.0.1:<port>`. The proxy runs
-as a dynamic user without capabilities and may reach only loopback addresses. No route or firewall rule
-changes.
+host namespace, which connects to the host's `127.0.0.1:<port>`. Each proxy runs
+as its own dynamic user without capabilities, may reach only loopback addresses,
+and gets the confined services' host IPC masks. No route or firewall rule
+changes. What the host application does next is outside the module; see
+[Connections to the host](../guides/security-exceptions/#connections-to-the-host).
 
 ## Service attachment
 
@@ -63,8 +65,10 @@ The baseline sandbox for every confined service:
 
 - drops all capabilities and sets `NoNewPrivileges`, `PrivateTmp` and read-only
   system and home directories;
-- sets `ProtectProc = "invisible"`, hiding other users' processes, and, for a
-  service whose user is not a unique `DynamicUser`, `PrivatePIDs`. The service
+- sets `ProtectProc = "invisible"`, hiding other users' processes, and
+  `PrivatePIDs` unless the service has a dynamic user whose name no static
+  account or other unit uses, by `User` or by the `DynamicUser` name derived
+  from a unit name. The service
   then sees only its own processes, so host processes of the same user and their
   `/proc/<pid>` views of host addresses and filesystems are out of reach. Its
   main process becomes PID 1 and must handle `SIGTERM`, or stopping waits for

@@ -18,7 +18,6 @@ you can run as printed:
 vpn: 1 problem, 1 critical
   wg0; balanced profile; service policy profile; DNS strict; IPv6 disable
   host link: namespace 169.254.18.2, host 169.254.18.1; published TCP 8080
-  host TCP ports reachable from the namespace: 8989
   critical: namespace firewall differs from the configuration: traffic may not be filtered
     fix: ip netns exec vpn /nix/store/…/nft -f /nix/store/…-namespace.nft (replaces only this table)
   exception: my-app: vpn.allowPrivilegedCommands
@@ -30,8 +29,9 @@ A `critical` problem means traffic may bypass the tunnel or its filters, or a
 key is exposed. Other problems mean something is stopped, which fails closed.
 Exit status `0` means no problems, `1` problems found, and `2` invalid arguments
 or no root access. `exception:` lines list the
-[security exceptions](../security-exceptions/) that are set; they do not change
-the exit status. `--help` lists the JSON fields.
+[security exceptions](../security-exceptions/) that are set, including each
+`connectToHost.tcp` port, which reaches a host service outside the tunnel and
+egress policy; they do not change the exit status. `--help` lists the JSON fields.
 
 ## What it checks
 

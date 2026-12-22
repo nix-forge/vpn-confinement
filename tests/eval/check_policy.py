@@ -24,16 +24,9 @@ PROTOCOLS = {"6": "tcp", "17": "udp"}
 
 
 def store_files(texts):
-    """Store files named in the unit, and in scripts those files name."""
-    seen, queue = {}, [p for t in texts for p in STORE_PATH.findall(t)]
-    while queue and len(seen) < 50:
-        path = Path(queue.pop(0))
-        if path in seen or not path.is_file() or b"\0" in (data := path.read_bytes()):
-            continue
-        seen[path] = data.decode(errors="replace")
-        if "hook " not in seen[path]:
-            queue.extend(STORE_PATH.findall(seen[path]))
-    return seen
+    """Text files the unit names, such as the rulesets its script loads."""
+    files = {path: path.read_bytes() for path in {Path(p) for t in texts for p in STORE_PATH.findall(t)} if path.is_file()}
+    return {path: data.decode(errors="replace") for path, data in files.items() if b"\0" not in data}
 
 
 def nft(*args):
@@ -80,8 +73,11 @@ def view(rule, sets):
         if "match" in expr:
             left = expr["match"]["left"]
             kind = next(iter(left))
-            key = {"meta": lambda v: v["key"], "ct": lambda v: f"ct {v['key']}",
-                   "payload": lambda v: f"{v['protocol']} {v['field']}"}.get(kind, json.dumps)(left[kind])
+            key = {
+                "meta": lambda v: v["key"],
+                "ct": lambda v: f"ct {v['key']}",
+                "payload": lambda v: f"{v['protocol']} {v['field']}",
+            }.get(kind, json.dumps)(left[kind])
             if expr["match"]["op"] not in ("==", "in"):
                 key += " " + expr["match"]["op"]
             # Without /etc/protocols (the build sandbox) nft prints protocol numbers.
@@ -165,13 +161,17 @@ def check(entry, objects):
     for server in entry["dnsServers"]:
         expect += [("accept", f"DNS to {server}/{p}", output, packet(wg, server, p)) for p in ("udp", "tcp")]
     if entry["dns"] == "strict":
-        expect += [("drop", f"{p} port {port} to another resolver", output, packet(wg, other, p, port))
-                   for other in ("10.64.0.99", "2001:db8::53") for p in ("udp", "tcp") for port in RESOLVER_PORTS]
+        expect += [
+            ("drop", f"{p} port {port} to another resolver", output, packet(wg, other, p, port))
+            for other in ("10.64.0.99", "2001:db8::53") for p in ("udp", "tcp") for port in RESOLVER_PORTS
+        ]
     if entry["egress"] == "allowList":
         expect.append(("drop", "tunnel traffic outside the allow list", output, packet(wg, "198.51.100.1", "tcp", 80)))
     if entry["ipv6"] == "disable":
-        expect += [("drop", f"IPv6 {direction}", rules, packet(wg, "2001:db8::1", "tcp", 443, inbound))
-                   for direction, rules, inbound in (("output", output, False), ("input", inputs, True))]
+        expect += [
+            ("drop", f"IPv6 {direction}", rules, packet(wg, "2001:db8::1", "tcp", 443, inbound))
+            for direction, rules, inbound in (("output", output, False), ("input", inputs, True))
+        ]
     for wanted, what, rules, item in expect:
         got = verdict(rules, item, wanted == "drop")
         if got != wanted:

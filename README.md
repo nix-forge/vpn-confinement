@@ -37,7 +37,8 @@ Fail-closed WireGuard confinement for selected NixOS systemd services.
 Each namespace gets its own WireGuard interface, default-drop nftables policy and
 DNS configuration. Confined services can reach the Internet only through the
 tunnel; other host services keep their normal routes. The project targets NixOS
-unstable and the `networking.wireguard.interfaces` backend.
+unstable and the scripted `networking.wireguard.interfaces` backend
+(`networking.wireguard.useNetworkd = false`).
 
 ## Quick start
 

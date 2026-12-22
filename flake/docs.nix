@@ -9,7 +9,10 @@ _: {
     let
       eval = import (pkgs.path + "/nixos/lib/eval-config.nix") {
         inherit system pkgs;
-        modules = [ ../modules/default.nix ];
+        modules = [
+          ../modules/default.nix
+          { system.stateVersion = lib.trivial.release; }
+        ];
       };
 
       optionPrefixes = [

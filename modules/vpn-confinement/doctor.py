@@ -92,18 +92,26 @@ def table_state(prefix, ruleset, table):
 
 
 def rooted_stat(root, path):
-    """stat() a path in a process root, resolving final symlinks inside that root."""
-    for _ in range(8):
-        try:
-            info = os.lstat(root + path)
-            if not stat.S_ISLNK(info.st_mode):
-                return info
-            target = os.readlink(root + path)
-        except OSError:
-            return None
-        # normpath keeps ".." at "/", so the walk cannot leave the root.
-        path = os.path.normpath(os.path.join(os.path.dirname(path), target))
-    return None
+    """stat() a path in a process root, resolving every symlink inside that root."""
+    todo, done, links = path.split("/"), "", 0
+    while todo:
+        part = todo.pop(0)
+        if part == "..":
+            done = done.rpartition("/")[0]
+        elif part not in ("", "."):
+            try:
+                if not stat.S_ISLNK(os.lstat(root + done + "/" + part).st_mode):
+                    done += "/" + part
+                    continue
+                target = os.readlink(root + done + "/" + part)
+            except OSError:
+                return None
+            links += 1
+            if links > 8:
+                return None
+            done = "" if target.startswith("/") else done
+            todo[:0] = target.split("/")
+    return stat_or_none(root + done)
 
 
 def same_file(a, b):
@@ -123,8 +131,8 @@ def key_issue(path, check_mode):
     if info is None or not stat.S_ISREG(info.st_mode):
         return "missing"
     # Owner root; readable by the root group at most.
-    if check_mode and (info.st_uid != os.geteuid() or info.st_mode & 0o007
-                       or (info.st_mode & 0o070 and info.st_gid != os.getegid())):
+    group_access = info.st_mode & 0o070 and info.st_gid != os.getegid()
+    if check_mode and (info.st_uid != os.geteuid() or info.st_mode & 0o007 or group_access):
         return "exposed"
     return None
 
@@ -135,8 +143,8 @@ def networks(values):
 
 def wanted(unit):
     """A long-running unit that should run now, not one started on demand."""
-    return bool((unit.get("WantedBy") or unit.get("RequiredBy")) and not unit.get("TriggeredBy")
-                and unit.get("Type") != "oneshot")
+    wanted_by = unit.get("WantedBy") or unit.get("RequiredBy")
+    return bool(wanted_by and not unit.get("TriggeredBy") and unit.get("Type") != "oneshot")
 
 
 def inspect(name, c):
@@ -147,8 +155,10 @@ def inspect(name, c):
 
     iface, tables = c["interface"], c["tables"]
     netns_unit, wg_unit = f"vpn-confinement-netns@{name}", f"wireguard-{iface}"
-    tunnel = [netns_unit, wg_unit] + [f"vpn-confinement-endpoint-pinning@{name}"] * bool(tables["endpoint"])
-    members = list(c["services"]) + [s + ".socket" for s in c["sockets"]]
+    tunnel = [netns_unit, wg_unit]
+    if tables["endpoint"]:
+        tunnel.append(f"vpn-confinement-endpoint-pinning@{name}")
+    members = c["services"] + [s + ".socket" for s in c["sockets"]]
     start = " ".join(["systemctl start", wg_unit, *members])
     state = {u: properties(u if u.endswith(".socket") else u + ".service") for u in tunnel + members}
     active = {u: p.get("ActiveState", "unknown") for u, p in state.items()}
@@ -161,8 +171,13 @@ def inspect(name, c):
         "endpointPinning": None, "interfaces": None, "ipv6Disabled": None, "routesIPv4": None,
         "routesIPv6": None, "installedPeerCount": None, "handshakeAgesSeconds": [],
         "sockets": {},
-        "services": {s: {"state": active[s], "mainPID": int(state[s].get("MainPID", "0") or 0),
-                         "processAttached": None, "resolvConfBound": None} for s in c["services"]},
+        "services": {
+            s: {
+                "state": active[s], "mainPID": int(state[s].get("MainPID", "0") or 0),
+                "processAttached": None, "resolvConfBound": None,
+            }
+            for s in c["services"]
+        },
     }
 
     def finish():
@@ -171,47 +186,59 @@ def inspect(name, c):
         return report
 
     # Root causes first. Everything below depends on them.
-    changing = [u for u in tunnel + members if active[u] in CHANGING
-                and state[u].get("SubState") != "auto-restart"
-                and (u in tunnel or state[u].get("Type") != "oneshot" or active[u] != "activating")]
+    changing = [
+        u for u in tunnel + members
+        if active[u] in CHANGING and state[u].get("SubState") != "auto-restart"
+        and (u in tunnel or state[u].get("Type") != "oneshot" or active[u] != "activating")
+    ]
     if changing:
-        problem("changing", "degraded", "units are changing state: " + ", ".join(changing),
-                "rerun vpn-confinement-doctor in a few seconds; if this persists: systemctl status "
-                + " ".join(changing))
+        problem(
+            "changing", "degraded", "units are changing state: " + ", ".join(changing),
+            "rerun vpn-confinement-doctor in a few seconds; if this persists: systemctl status " + " ".join(changing))
         return finish()
     down = [u for u in tunnel if active[u] != "active"]
     for path in c["keyFiles"]:
         issue = key_issue(path, not c["allowInsecureKeyMaterial"])
         if issue == "exposed":
-            problem("key", "critical", f"WireGuard key file {path} is not private to root",
-                    f"chown root:root {path} && chmod 0400 {path}")
+            problem(
+                "key", "critical", f"WireGuard key file {path} is not private to root",
+                f"chown root:root {path} && chmod 0400 {path}")
         elif issue and down:
-            problem("key", "degraded", f"WireGuard key file {path} is missing, so {wg_unit} cannot start",
-                    f"install the key at {path} (owner root, mode 0400), then: {start}")
+            problem(
+                "key", "degraded", f"WireGuard key file {path} is missing, so {wg_unit} cannot start",
+                f"install the key at {path} (owner root, mode 0400), then: {start}")
         elif issue:
-            problem("key", "degraded", f"WireGuard key file {path} is missing; the running tunnel "
-                    "keeps working but will not start again", f"restore {path} (owner root, mode 0400)")
+            problem(
+                "key", "degraded",
+                f"WireGuard key file {path} is missing; the running tunnel keeps working but will not start again",
+                f"restore {path} (owner root, mode 0400)")
     if down and not any(p["code"] == "key" and p["severity"] == "degraded" for p in problems):
         # Name the failed unit: the others stopped because they depend on it.
         cause = next((u for u in down if active[u] == "failed"), wg_unit if wg_unit in down else down[0])
-        problem("tunnel", "degraded", f"tunnel is down: {cause} is {active[cause]}",
-                start + f"; if it fails again: journalctl -b -u {cause}" * (active[cause] == "failed"))
+        hint = start
+        if active[cause] == "failed":
+            hint += f"; if it fails again: journalctl -b -u {cause}"
+        problem("tunnel", "degraded", f"tunnel is down: {cause} is {active[cause]}", hint)
     elif not down and not exists:
-        problem("namespace", "degraded", f"{ns_path} was removed outside systemd; running services "
-                "keep the old namespace, but nothing in it can be checked or started",
-                f"systemctl restart {netns_unit} && {start} (restarts WireGuard and every confined service)")
+        problem(
+            "namespace", "degraded",
+            f"{ns_path} was removed outside systemd; running services keep the old namespace, "
+            "but nothing in it can be checked or started",
+            f"systemctl restart {netns_unit} && {start} (restarts WireGuard and every confined service)")
     if down or not exists:
         return finish()
 
     inside = [IP, "netns", "exec", name]
 
     def reload(netns, ruleset):
-        return f"ip netns exec {netns} " * bool(netns) + f"{NFT} -f {ruleset} (replaces only this table)"
+        command = f"{NFT} -f {ruleset} (replaces only this table)"
+        return f"ip netns exec {netns} {command}" if netns else command
 
     firewall = report["firewall"] = table_state(inside, tables["namespace"], "vpnc")
     if firewall == "unknown":
-        problem("firewall", "degraded", "cannot compare the namespace firewall with the configuration",
-                f"ip netns exec {name} {NFT} list table inet vpnc")
+        problem(
+            "firewall", "degraded", "cannot compare the namespace firewall with the configuration",
+            f"ip netns exec {name} {NFT} list table inet vpnc")
     elif firewall != "match":
         problem("firewall", "critical", {
             "missing": "namespace firewall is missing: traffic is not filtered",
@@ -238,18 +265,19 @@ def inspect(name, c):
         problem("interfaces", "degraded", "cannot list namespace interfaces", f"ip -n {name} -d link show")
     elif iface not in interfaces:
         problem("wireguard", "degraded", f"WireGuard interface {iface} is missing from the namespace", restart_wg)
-    unexpected = sorted(n for n, i in interfaces.items()
-                        if n not in kinds and not (n in FALLBACK_TUNNELS and not i["up"]))
+    unexpected = sorted(
+        n for n, i in interfaces.items() if n not in kinds and not (n in FALLBACK_TUNNELS and not i["up"]))
     if unexpected:
-        problem("interfaces", "critical", "unexpected interfaces in namespace: "
-                + ", ".join(n if n.isprintable() else repr(n) for n in unexpected), rebuild)
+        shown = ", ".join(n if n.isprintable() else repr(n) for n in unexpected)
+        problem("interfaces", "critical", "unexpected interfaces in namespace: " + shown, rebuild)
     for link, kind in kinds.items():
         if link not in interfaces:
             if links is not None and link != iface:
                 problem("interfaces", "degraded", f"interface {link} is missing", rebuild)
         elif interfaces[link]["kind"] != kind:
-            problem("interfaces", "critical", f"interface {link} has kind {interfaces[link]['kind'] or 'none'}, "
-                    f"expected {kind or 'none'}", rebuild)
+            actual = interfaces[link]["kind"] or "none"
+            problem(
+                "interfaces", "critical", f"interface {link} has kind {actual}, expected {kind or 'none'}", rebuild)
     # A kernel booted with ipv6.disable=1 has no IPv6 sysctls in any namespace.
     if c["ipv6"] == "disable" and os.path.isdir(f"{PROC}/sys/net/ipv6"):
         names = ["all", "default", *(n for n in kinds if n in interfaces)]
@@ -266,24 +294,25 @@ def inspect(name, c):
         if routes is None or routes6 is None:
             problem("routes", "degraded", "cannot inspect routes", f"ip -n {name} route show table all")
         if any(r.get("dst") == "default" and r.get("dev") != iface for r in all_routes):
-            problem("routes", "critical", "default route does not use the configured WireGuard interface",
-                    route_hint)
+            problem(
+                "routes", "critical", "default route does not use the configured WireGuard interface", route_hint)
         if not any(r.get("dev") == iface and r.get("type", "unicast") == "unicast" for r in all_routes):
-            problem("routes", "degraded", "no usable route through the configured WireGuard interface",
-                    route_hint)
+            problem("routes", "degraded", "no usable route through the configured WireGuard interface", route_hint)
         # One `wg show` field lists every peer with its allowed IPs; keys are hashed at once.
         allowed = command(inside + [WG, "show", iface, "allowed-ips"])
         try:
-            installed = {hashlib.sha256(key.encode()).hexdigest(): networks(cidrs)
-                         for key, *cidrs in (line.split() for line in (allowed or "").splitlines())}
+            installed = {
+                hashlib.sha256(key.encode()).hexdigest(): networks(cidrs)
+                for key, *cidrs in (line.split() for line in (allowed or "").splitlines())
+            }
         except ValueError:
             installed = None
         report["installedPeerCount"] = len(installed or {})
         if allowed is None:
             problem("wireguard", "degraded", f"cannot read WireGuard interface {iface}", restart_wg)
         elif installed != {p["keyHash"]: networks(p["allowedIPs"]) for p in c["peers"]}:
-            problem("peers", "degraded", "installed WireGuard peers or allowed IPs do not match configuration",
-                    restart_wg)
+            problem(
+                "peers", "degraded", "installed WireGuard peers or allowed IPs do not match configuration", restart_wg)
         for line in (command(inside + [WG, "show", iface, "latest-handshakes"]) or "").splitlines():
             columns = line.split()
             if len(columns) == 2 and columns[1].isdigit():
@@ -294,48 +323,56 @@ def inspect(name, c):
     if host.get("forwardTable"):
         guard = report["hostForwardGuard"] = table_state([], tables["hostLink"], host["forwardTable"])
         if guard != "match":
-            problem("hostlink", "critical", f"host forward-drop table {host['forwardTable']} is {guard}: "
-                    f"the host may forward traffic through {host['interface']}", reload(None, tables["hostLink"]))
+            problem(
+                "hostlink", "critical",
+                f"host forward-drop table {host['forwardTable']} is {guard}: "
+                f"the host may forward traffic through {host['interface']}",
+                reload(None, tables["hostLink"]))
     if tables["endpoint"]:
         outer = None if c["socketNamespace"] in (None, "init") else c["socketNamespace"]
         pin = report["endpointPinning"] = table_state(
             [IP, "netns", "exec", outer] if outer else [], tables["endpoint"], c["endpointTable"])
         if pin != "match":
-            problem("pinning", "critical", f"endpoint-pinning table {c['endpointTable']} is {pin}: WireGuard "
-                    "is not pinned to the configured endpoints", reload(outer, tables["endpoint"]))
+            problem(
+                "pinning", "critical",
+                f"endpoint-pinning table {c['endpointTable']} is {pin}: "
+                "WireGuard is not pinned to the configured endpoints",
+                reload(outer, tables["endpoint"]))
 
-    ns_id = stat_or_none(ns_path)
+    ns_id, resolv_conf = stat_or_none(ns_path), stat_or_none(c["resolvConf"])
     sockets = set(c["sockets"]) | set(c["helperSockets"])
-    for svc, resolv_conf in c["services"].items():
+    for svc in c["services"]:
         unit, entry = state[svc], report["services"][svc]
-        sockets.update(s.removesuffix(".socket") for field in ("TriggeredBy", "Sockets")
-                       for s in unit.get(field, "").split() if s.endswith(".socket"))
+        sockets.update(
+            s.removesuffix(".socket") for field in ("TriggeredBy", "Sockets")
+            for s in unit.get(field, "").split() if s.endswith(".socket"))
         if active[svc] == "failed" or unit.get("SubState") == "auto-restart":
-            problem("service", "degraded", f"{svc} " + ("failed" if active[svc] == "failed" else
-                    "keeps failing and restarting"), f"journalctl -b -u {svc} shows why; then: systemctl restart {svc}")
+            what = "failed" if active[svc] == "failed" else "keeps failing and restarting"
+            problem("service", "degraded", f"{svc} {what}", f"journalctl -b -u {svc} shows why; then: systemctl restart {svc}")
         elif active[svc] == "inactive" and wanted(unit):
             problem("service", "degraded", f"{svc} is stopped", f"systemctl start {svc}")
         if entry["mainPID"] > 0:
-            entry["processAttached"] = same_file(stat_or_none(f"{PROC}/{entry['mainPID']}/ns/net"), ns_id)
+            root = f"{PROC}/{entry['mainPID']}"
+            entry["processAttached"] = same_file(stat_or_none(f"{root}/ns/net"), ns_id)
             if not entry["processAttached"]:
-                problem("service", "critical", f"{svc} runs outside the namespace",
-                        f"check systemd.services.{svc}.vpn.enable, then: systemctl restart {svc}")
-            if resolv_conf:
-                entry["resolvConfBound"] = same_file(
-                    rooted_stat(f"{PROC}/{entry['mainPID']}/root", "/etc/resolv.conf"), stat_or_none(resolv_conf))
-                if not entry["resolvConfBound"]:
-                    problem("dns", "critical", f"{svc} does not see the namespace resolv.conf",
-                            f"systemctl restart {svc}")
+                problem(
+                    "service", "critical", f"{svc} runs outside the namespace",
+                    f"check systemd.services.{svc}.vpn.enable, then: systemctl restart {svc}")
+            entry["resolvConfBound"] = same_file(rooted_stat(f"{root}/root", "/etc/resolv.conf"), resolv_conf)
+            if not entry["resolvConfBound"]:
+                problem("dns", "critical", f"{svc} does not see the namespace resolv.conf", f"systemctl restart {svc}")
     for socket in sorted(sockets):
         unit = properties(socket + ".socket")
         path = unit.get("NetworkNamespacePath", "")
         report["sockets"][socket] = {"state": unit.get("ActiveState", "unknown"), "namespacePath": path}
         if path != str(ns_path):
-            problem("socket", "critical", f"{socket}.socket listens outside the namespace",
-                    f"set systemd.sockets.{socket}.vpn.enable = true, or stop using this socket")
+            problem(
+                "socket", "critical", f"{socket}.socket listens outside the namespace",
+                f"set systemd.sockets.{socket}.vpn.enable = true, or stop using this socket")
         elif unit.get("ActiveState") == "failed":
-            problem("socket", "degraded", f"{socket}.socket failed",
-                    f"journalctl -b -u {socket}.socket shows why; then: systemctl restart {socket}.socket")
+            problem(
+                "socket", "degraded", f"{socket}.socket failed",
+                f"journalctl -b -u {socket}.socket shows why; then: systemctl restart {socket}.socket")
         elif unit.get("ActiveState") == "inactive" and wanted(unit):
             problem("socket", "degraded", f"{socket}.socket is stopped", f"systemctl start {socket}.socket")
     return finish()
@@ -344,21 +381,23 @@ def inspect(name, c):
 def render(item):
     c, problems = item["configured"], item["problems"]
     critical = sum(p["severity"] == "critical" for p in problems)
-    verdict = (f"{len(problems)} problem{'s' * (len(problems) != 1)}"
-               + (f", {critical} critical" if critical else "")) if problems else "OK"
-    facts = [c["interface"], f"{c['securityProfile']} profile", f"service policy {c['servicePolicy']}",
-             f"DNS {c['dns']}", f"IPv6 {c['ipv6']}"]
+    verdict = "OK"
+    if problems:
+        verdict = f"{len(problems)} problem" + ("s" if len(problems) != 1 else "")
+        verdict += f", {critical} critical" if critical else ""
+    facts = [
+        c["interface"], f"{c['securityProfile']} profile", f"service policy {c['servicePolicy']}",
+        f"DNS {c['dns']}", f"IPv6 {c['ipv6']}",
+    ]
     lines = [f"{item['namespace']}: {verdict}", "  " + "; ".join(facts)]
     host = c["host"]
     if host.get("nsAddressIPv4"):
         ports = ", ".join(map(str, c["hostPorts"])) or "none"
-        lines.append(f"  host link: namespace {host['nsAddressIPv4']}, host {host['hostAddressIPv4']}; "
-                     f"published TCP {ports}")
-    if c.get("hostConnections"):
-        lines.append("  host TCP ports reachable from the namespace: " + ", ".join(map(str, c["hostConnections"])))
+        lines.append(
+            f"  host link: namespace {host['nsAddressIPv4']}, host {host['hostAddressIPv4']}; published TCP {ports}")
     for p in problems:
-        lines += [f"  {'critical' if p['severity'] == 'critical' else 'problem'}: {p['message']}",
-                  f"    fix: {p['hint']}"]
+        label = "critical" if p["severity"] == "critical" else "problem"
+        lines += [f"  {label}: {p['message']}", f"    fix: {p['hint']}"]
     lines += [f"  exception: {e}" for e in item["exceptions"]]
     for name, service in item["services"].items():
         attached = {True: "in namespace", False: "OUTSIDE namespace"}.get(

@@ -58,9 +58,9 @@ let
     let
       policy = rulesets.namespace name ns;
       link = ns.derived.hostLink;
-      hostTable = vpnLib.hostLinkTableName name;
+      guard = rulesets.hostLink name ns;
       removeHostLink = optionalString link.enable ''
-        ${nft} delete table inet ${hostTable} 2>/dev/null || true
+        ${nft} delete table inet ${guard.table} 2>/dev/null || true
         ${ip} link del ${link.hostInterface} 2>/dev/null || true
       '';
       inNamespace = "${ip} netns exec ${name}";
@@ -93,7 +93,7 @@ let
         # The policy is loaded before any interface other than lo exists.
         ${inNamespace} ${nft} -f ${policy.file}
         ${optionalString link.enable ''
-          ${nft} -f ${rulesets.hostLink name ns}
+          ${nft} -f ${guard.file}
           ${ip} link del ${link.hostInterface} 2>/dev/null || true
           ${ip} link add ${link.hostInterface} type veth peer name ${link.nsInterface} netns ${name}
           ${ip} addr replace ${link.hostAddressIPv4}/30 dev ${link.hostInterface}
@@ -189,13 +189,19 @@ let
     # A new namespace needs a new listener; stop with the old one.
     bindsTo = [ "${host.unit}.socket" ];
     after = [ "${host.unit}.socket" ];
-    # DynamicUser implies NoNewPrivileges and a read-only file system.
-    serviceConfig = {
+    # DynamicUser implies NoNewPrivileges and a read-only file system. Each
+    # proxy has its own user, and the confined services' host IPC masks.
+    serviceConfig = vpnLib.ipcSandbox false // {
       ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd 127.0.0.1:${host.port}";
       DynamicUser = true;
+      User = "vpnc-host-${builtins.substring 0 12 (builtins.hashString "sha256" host.unit)}";
       CapabilityBoundingSet = "";
       PrivateDevices = true;
+      PrivateIPC = true;
       ProtectProc = "invisible";
+      ProtectHostname = true;
+      RestrictNamespaces = true;
+      MemoryDenyWriteExecute = true;
       RestrictAddressFamilies = [
         "AF_UNIX"
         "AF_INET"

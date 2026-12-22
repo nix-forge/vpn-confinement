@@ -92,6 +92,14 @@ let
     DynamicUser = false;
     inherit User;
   };
+  # An unconfined unit with a dynamic account, named User if not null.
+  dynamicAs = User: {
+    serviceConfig = {
+      DynamicUser = true;
+      ExecStart = bin "true";
+    }
+    // lib.optionalAttrs (User != null) { inherit User; };
+  };
 
   # Cases shared by every profile that validates services.
   serviceValidation =
@@ -188,7 +196,25 @@ let
         service.serviceConfig = static "media" // {
           PrivatePIDs = false;
         };
-        expect = [ "shares User media with units outside the namespace (media-host)" ];
+        expect = [ "shares the account media with units outside the namespace (media-host)" ];
+      };
+      # DynamicUser shares its account with User = <unit name> and with
+      # other instances of a template.
+      shared-dynamic = {
+        service.serviceConfig.PrivatePIDs = false;
+        extra.systemd.services.shared-dynamic-backup = dynamicAs "shared-dynamic";
+        expect = [
+          "shares the account shared-dynamic with units outside the namespace (shared-dynamic-backup)"
+        ];
+      };
+      "shared-template@vpn" = {
+        service.serviceConfig.PrivatePIDs = false;
+        extra.systemd.services."shared-template@host" = dynamicAs null;
+        expect = [ "(shared-template@host)" ];
+      };
+      pam = {
+        service.serviceConfig.PAMName = "login";
+        expect = [ "sets PAMName" ];
       };
       groups = {
         service.serviceConfig.SupplementaryGroups = [ "docker" ];
@@ -200,8 +226,13 @@ let
         expect = [ "OpenFile=/run/nscd/socket:nscd" ];
       };
       rebind = {
-        service.serviceConfig.BindReadOnlyPaths = [ "/run/dbus/system_bus_socket" ];
-        expect = [ "BindReadOnlyPaths=/run/dbus/system_bus_socket" ];
+        service.serviceConfig.BindReadOnlyPaths = [
+          "/run/dbus/system_bus_socket"
+          "/var/run/nscd/socket:/srv/nscd"
+        ];
+        expect = [
+          "BindReadOnlyPaths=/run/dbus/system_bus_socket, BindReadOnlyPaths=/var/run/nscd/socket:/srv/nscd"
+        ];
       };
       log-file.service.serviceConfig.StandardOutput = "append:/var/log/log-file.log";
       quoted.service.serviceConfig.ExecStart = "'${bin "sleep"}' infinity\n";
@@ -364,6 +395,14 @@ in
           ns = lib.recursiveUpdate highAssurance { egress.mode = "allowAllTunnel"; };
           expect = [ "egress.mode" ];
         };
+        ha-connect-dns = {
+          ns = highAssurance // {
+            connectToHost.tcp = [ 853 ];
+          };
+          expect = [
+            "resolver ports 853: a host resolver reached through them resolves names outside the tunnel and bypasses dns.mode = \"strict\". Remove them."
+          ];
+        };
       };
   };
 
@@ -431,6 +470,12 @@ in
             };
             expect = [ "exception flags" ];
           };
+          # Another namespace is outside this one.
+          "cross@vpnapps" = {
+            service.serviceConfig.PrivatePIDs = false;
+            extra = mkService "cross@ha" { vpn.namespace = "ha"; };
+            expect = [ "shares the account cross with units outside the namespace (cross@ha)" ];
+          };
         }
       );
   };
@@ -464,18 +509,34 @@ in
         !builtins.elem "wireguard-wg0.target" units.plain.after
       ) "a confined service is not ordered after its WireGuard peers"
       ++ lib.optional (
-        units.static-user.serviceConfig.PrivatePIDs != true
-      ) "a service with a static user does not get PrivatePIDs"
-      ++ lib.optional (
-        let
-          socket = config.systemd.sockets."vpn-confinement-host@connect-9000".socketConfig;
-          proxy = units."vpn-confinement-host@connect-9000".serviceConfig;
-        in
-        socket.ListenStream != "127.0.0.1:9000"
-        || socket.NetworkNamespacePath != "/run/netns/connect"
-        || proxy.IPAddressDeny != "any"
-        || proxy ? NetworkNamespacePath
-      ) "connectToHost does not listen on 127.0.0.1:9000 in the namespace or proxy only to localhost"
+        map (name: units.${name}.serviceConfig.PrivatePIDs) [
+          "static-user"
+          "dynamic-shared"
+          "dynamic-template@vpn"
+          "plain"
+        ] != [
+          true
+          true
+          true
+          false
+        ]
+      ) "PrivatePIDs is not on exactly for services whose account another unit may share"
+      ++
+        lib.optional
+          (
+            let
+              socket = config.systemd.sockets."vpn-confinement-host@connect-9000".socketConfig;
+              proxy = units."vpn-confinement-host@connect-9000".serviceConfig;
+            in
+            socket.ListenStream != "127.0.0.1:9000"
+            || socket.NetworkNamespacePath != "/run/netns/connect"
+            || proxy.IPAddressDeny != "any"
+            || proxy ? NetworkNamespacePath
+            || !lib.hasPrefix "vpnc-host-" proxy.User
+            || proxy.User == units."vpn-confinement-host@connect-9001".serviceConfig.User
+            || !builtins.elem "-/run/dbus" proxy.InaccessiblePaths
+          )
+          "connectToHost does not listen on 127.0.0.1:9000 in the namespace, or its proxy is not localhost-only, sandboxed and on its own user"
       ++
         lib.optional
           (
@@ -531,11 +592,23 @@ in
           service.serviceConfig = static "media" // {
             PrivatePIDs = false;
           };
-          warn = [ "shares User media" ];
+          warn = [ "shares the account media" ];
         };
         static-user = {
           service.serviceConfig = static "media";
           noWarn = [ "" ];
+        };
+        dynamic-shared = {
+          extra.systemd.services.dynamic-shared-helper = dynamicAs "dynamic-shared";
+          noWarn = [ "" ];
+        };
+        "dynamic-template@vpn" = {
+          extra.systemd.services."dynamic-template@host" = dynamicAs null;
+          noWarn = [ "" ];
+        };
+        pam-balanced = {
+          service.serviceConfig.PAMName = "login";
+          warn = [ "sets PAMName" ];
         };
         groups-balanced = {
           service.serviceConfig.SupplementaryGroups = [ "wheel" ];
@@ -828,7 +901,19 @@ in
           ns.connectToHost.tcp = [
             9000
             9000
+            9001
           ];
+        };
+        connect-dns = {
+          ns.connectToHost.tcp = [
+            53
+            9050
+          ];
+          expect = [ "connectToHost.tcp includes the resolver ports 53" ];
+        };
+        connect-dns-acknowledged.ns = {
+          connectToHost.tcp = [ 53 ];
+          dns.allowHostResolverIPC = true;
         };
         connect-clash = {
           ns = {
@@ -947,6 +1032,24 @@ in
     };
   };
 
+  # nixpkgs' networkd backend cannot move interfaces into namespaces.
+  networkd = {
+    modules = [
+      { networking.useNetworkd = true; }
+      (mkNamespace {
+        name = "vpnapps";
+        interface = "wg0";
+      })
+    ];
+    cases.backend = {
+      anchor = "";
+      expect = [
+        "set networking.wireguard.useNetworkd = false"
+        "interfaceNamespace cannot be used with networkd"
+      ];
+    };
+  };
+
   missing-interface = {
     modules = [
       {
@@ -955,6 +1058,8 @@ in
           wireguard.interface = "wg-missing";
           dns.servers = [ "10.64.0.1" ];
         };
+        # Without any key, nixpkgs passes null to writeText (deprecated).
+        networking.wireguard.interfaces.wg-missing.privateKeyFile = "/run/keys/wg-missing";
       }
     ];
     cases.missing = {

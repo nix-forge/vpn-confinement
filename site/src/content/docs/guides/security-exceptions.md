@@ -44,17 +44,23 @@ evaluation also flags:
 
 - a login user (`isNormalUser`, `linger`, or a UID of 1000 or more with a login
   shell) has unconfined sessions and a user manager;
-- a static `User` that also runs an unconfined unit, when `PrivatePIDs` is off,
-  can reach that unit's processes;
+- an account that a unit outside the namespace also runs as, when `PrivatePIDs`
+  is off, can reach that unit's processes. The account is the static `User`, or
+  the name `DynamicUser` derives from the unit, which template instances such as
+  `name@a` and `name@b` share;
+- `PAMName` opens a login session for the service user, which can start that
+  user's manager outside the namespace;
 - the groups `root`, `wheel`, `docker`, `podman`, `libvirtd`, `lxd`,
   `incus-admin` and `kvm`, as `Group`, in `SupplementaryGroups` or among the
   user's groups, can control the host.
 
 `balanced` warns, and `highAssurance` and `enforced` reject; there is no
-exception. Use `DynamicUser = true` or a dedicated system user. A shared user
-with `PrivatePIDs` on passes, but both sides still share files: an unconfined
-process that loads configuration, plugins or scripts the confined service can
-write runs them with the host network.
+exception. Use `DynamicUser = true` or a dedicated system user. The module turns
+`PrivatePIDs` on unless the service has a dynamic user whose name no static
+account or other unit uses. A shared account with `PrivatePIDs` on passes, but
+both sides still share files: an unconfined process that loads configuration,
+plugins or scripts the confined service can write runs them with the host
+network.
 
 | Per-unit exception | Accepts | `balanced` | `highAssurance` | `servicePolicy = "enforced"` |
 | --- | --- | --- | --- | --- |
@@ -82,8 +88,9 @@ These hand the service a host connection that the namespace does not control:
   be replaced with a link to a socket;
 - `BindPaths` or `BindReadOnlyPaths` whose source lies under a path the module
   masks, such as `/run/systemd`, `/run/user`, `/run/dbus`, `/run/nscd`, the Nix
-  daemon socket or a container engine socket. Binding a path onto itself, such
-  as `/run`, keeps the deeper masks.
+  daemon socket or a container engine socket (`/var/run` counts as `/run`), or
+  under `/proc` or `/dev/fd`, whose paths can lead back to host files.
+  Binding a path onto itself, such as `/run`, keeps the deeper masks.
 
 ### What `servicePolicy = "enforced"` checks
 
@@ -105,6 +112,20 @@ requires:
 
 It does not choose DNS, egress or filesystem presets, and cannot inspect runtime
 unit changes or what an application does with a reachable Unix socket.
+
+## Connections to the host
+
+[`connectToHost.tcp`](../common-deployments/#reach-a-host-service) lets the
+service connect to host loopback ports. It needs no `allow*` option, and every
+profile accepts it, but `vpn-confinement-doctor` lists each port as an
+exception. Whatever the host application does for the service happens on the
+host network: a SOCKS or HTTP proxy, or any service that fetches URLs, carries
+the service's traffic outside the tunnel and its egress policy. Connect only to
+applications that do not make network requests on a client's behalf.
+
+Ports 53 and 853 fail evaluation: a host resolver there would resolve names
+outside the tunnel and bypass `dns.mode = "strict"`. Outside `highAssurance`,
+`dns.allowHostResolverIPC = true` accepts them, with the same consequence.
 
 ## Address families
 

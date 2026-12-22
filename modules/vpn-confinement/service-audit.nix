@@ -105,9 +105,11 @@ let
     lib.splitString " " "BPF DAC_OVERRIDE DAC_READ_SEARCH NET_ADMIN NET_RAW PERFMON SETGID SETUID SYS_ADMIN SYS_MODULE SYS_PTRACE SYS_RAWIO"
   );
 
-  # The static account a service runs as, by literal User or, for
-  # DynamicUser without User, the unit-derived name systemd reuses. Root
-  # when neither is set.
+  # The name systemd gives DynamicUser without User: the unit name before
+  # any @, so template instances share it.
+  unitUser = name: builtins.head (lib.splitString "@" (lib.removeSuffix ".service" name));
+  # The account a service runs as: User, else for DynamicUser the
+  # unit-derived name, else root.
   accountName =
     service:
     let
@@ -117,14 +119,22 @@ let
     if user != null && user != "" then
       user
     else if boolean (serviceConfig.DynamicUser or false) then
-      builtins.head (lib.splitString "@" (lib.removeSuffix ".service" service.name))
+      unitUser service.name
     else
       "root";
   account =
     users: service:
     lib.findFirst (account: account.name == toString (accountName service)) null (lib.attrValues users);
 
-  within = parent: path: path == parent || lib.hasPrefix "${parent}/" path;
+  within = parent: path: path == parent || lib.hasPrefix "${lib.removeSuffix "/" parent}/" path;
+  # Trailing slashes name the same path, and /var/run links to /run.
+  canonical =
+    path:
+    let
+      match = builtins.match "(.*[^/])/+" path;
+      trimmed = if match == null then path else builtins.head match;
+    in
+    if within "/var/run" trimmed then "/run" + lib.removePrefix "/var/run" trimmed else trimmed;
   # Paths whose real location the check cannot read: //, . or .. parts and
   # specifiers such as %t (/run).
   unclear = path: builtins.match ".*(//|/[.][.]?(/.*)?|%.*)" path != null;
@@ -143,8 +153,18 @@ in
     systemdWords
     socketTarget
     boolean
+    unitUser
     accountName
+    commandFields
     ;
+
+  # Per-service vpn options that accept a risk.
+  exceptionFlags = [
+    "allowRoot"
+    "allowUnsafeCapabilities"
+    "allowPrivilegedCommands"
+    "allowHostSockets"
+  ];
 
   privilegedCommandPhases = phasesWith privilegedCommand;
 
@@ -288,16 +308,22 @@ in
           match = builtins.match "(file|append|truncate):(.*)" value;
         in
         match != null && !logPath (builtins.elemAt match 1);
-      masked =
+      masked = map canonical (
         map (lib.removePrefix "-") (sandbox.InaccessiblePaths or [ ])
-        ++ map (entry: builtins.head (lib.splitString ":" entry)) (sandbox.TemporaryFileSystem or [ ]);
+        ++ map (entry: builtins.head (lib.splitString ":" entry)) (sandbox.TemporaryFileSystem or [ ])
+        # /proc/<pid>/root and /dev/fd reach other processes' files.
+        ++ [
+          "/proc"
+          "/dev/fd"
+        ]
+      );
       # A bind exposes a masked path when its source lies under one, or
       # contains one and is mounted elsewhere. Deeper masks still apply to a
       # bind onto its own path.
       unmasks =
         entry:
         let
-          parts = lib.splitString ":" (lib.removePrefix "-" entry);
+          parts = map canonical (lib.splitString ":" (lib.removePrefix "-" entry));
           source = builtins.head parts;
           target = builtins.elemAt (parts ++ [ source ]) 1;
         in

@@ -22,8 +22,8 @@ PIN = "table inet vpnc_pin_test {\n\tchain output {\n\t}\n}"
 
 
 def link(name, kind=None, up=True):
-    return {"ifname": name, "mtu": 1420, "flags": ["UP"] if up else []} | (
-        {"linkinfo": {"info_kind": kind}} if kind else {})
+    info = {"linkinfo": {"info_kind": kind}} if kind else {}
+    return {"ifname": name, "mtu": 1420, "flags": ["UP"] if up else []} | info
 
 
 class BoundaryTests(unittest.TestCase):
@@ -43,14 +43,14 @@ class BoundaryTests(unittest.TestCase):
             (root / "run").mkdir()
             (root / "run/resolver").write_text("nameserver 10.0.0.1\n")
             (root / "etc/resolv.conf").symlink_to("/run/resolver")
-            self.assertTrue(doctor.same_file(doctor.rooted_stat(str(root), "/etc/resolv.conf"),
-                                             os.stat(root / "run/resolver")))
+            found = doctor.rooted_stat(str(root), "/etc/resolv.conf")
+            self.assertTrue(doctor.same_file(found, os.stat(root / "run/resolver")))
             (root / "etc/resolv.conf").unlink()
             (root / "etc/resolv.conf").symlink_to("../../../../resolver")
             self.assertIsNone(doctor.rooted_stat(str(root), "/etc/resolv.conf"))
             (root / "resolver").write_text("inside")
-            self.assertTrue(doctor.same_file(doctor.rooted_stat(str(root), "/etc/resolv.conf"),
-                                             os.stat(root / "resolver")))
+            found = doctor.rooted_stat(str(root), "/etc/resolv.conf")
+            self.assertTrue(doctor.same_file(found, os.stat(root / "resolver")))
 
 
 class InspectTests(unittest.TestCase):
@@ -76,14 +76,16 @@ class InspectTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.expected = {
             "interface": "wg0", "interfaceKind": "wireguard", "hostLinkInterface": "vn-test",
-            "dns": "strict", "ipv6": "disable", "hostPorts": [8080], "hostConnections": [],
+            "dns": "strict", "ipv6": "disable", "hostPorts": [8080],
             "securityProfile": "balanced", "servicePolicy": "enforced",
             "tables": {"namespace": "/ns.nft", "endpoint": None, "hostLink": "/host.nft"},
             "endpointTable": "vpnc_pin_test", "socketNamespace": None,
             "keyFiles": [str(self.key)], "allowInsecureKeyMaterial": False,
-            "host": {"nsAddressIPv4": "169.254.1.2", "hostAddressIPv4": "169.254.1.1",
-                     "interface": "vh-test", "forwardTable": "vpnc_host_link_test"},
-            "services": {}, "sockets": [], "helperSockets": [], "exceptions": [],
+            "host": {
+                "nsAddressIPv4": "169.254.1.2", "hostAddressIPv4": "169.254.1.1",
+                "interface": "vh-test", "forwardTable": "vpnc_host_link_test",
+            },
+            "services": [], "resolvConf": str(self.resolv), "sockets": [], "helperSockets": [], "exceptions": [],
             "peers": [{"keyHash": doctor.hashlib.sha256(PEER.encode()).hexdigest(), "allowedIPs": ["0.0.0.0/0"]}],
         }
         # Ordered: the first matching key answers. The expected tables are the
@@ -104,8 +106,8 @@ class InspectTests(unittest.TestCase):
         """Answer commands containing key before every other rule."""
         self.host = {key: value} | {k: v for k, v in self.host.items() if k != key}
 
-    def service(self, name, properties, resolv_conf=None):
-        self.expected["services"][name] = resolv_conf
+    def service(self, name, properties):
+        self.expected["services"] = sorted({*self.expected["services"], name})
         self.answer(f"show {name}.service", properties)
 
     def inspect(self):
@@ -121,8 +123,8 @@ class InspectTests(unittest.TestCase):
         return [(p["code"], p["severity"], p["message"], p["hint"]) for p in self.inspect()["problems"]]
 
     def test_healthy_namespace_has_ok_verdict_and_readable_text(self):
-        self.service("app", "ActiveState=active\nMainPID=1", str(self.resolv))
-        self.expected |= {"exceptions": ["app: vpn.allowRoot"], "hostConnections": [8989]}
+        self.service("app", "ActiveState=active\nMainPID=1")
+        self.expected["exceptions"] = ["app: vpn.allowRoot", "connectToHost.tcp 8989: reaches the host"]
         report = self.inspect()
         self.assertEqual(report["problems"], [])
         self.assertEqual((report["firewall"], report["hostForwardGuard"]), ("match", "match"))
@@ -130,9 +132,11 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(report["services"]["app"]["resolvConfBound"], True)
         text = doctor.render(report)
         self.assertTrue(text.startswith("test: OK\n"))
-        for line in ("host link: namespace 169.254.1.2, host 169.254.1.1; published TCP 8080",
-                     "host TCP ports reachable from the namespace: 8989",
-                     "exception: app: vpn.allowRoot", "service app: active, in namespace", "handshakes: never"):
+        for line in (
+            "host link: namespace 169.254.1.2, host 169.254.1.1; published TCP 8080",
+            "exception: connectToHost.tcp 8989", "exception: app: vpn.allowRoot",
+            "service app: active, in namespace", "handshakes: never",
+        ):
             self.assertIn(line, text)
         for raw in ("True", "False", "None", "["):
             self.assertNotIn(raw, text)
@@ -158,8 +162,8 @@ class InspectTests(unittest.TestCase):
         [(code, _, message, hint)] = self.problems()
         self.assertEqual(code, "tunnel")
         self.assertEqual(message, "tunnel is down: wireguard-wg0 is failed")
-        self.assertEqual(hint, "systemctl start wireguard-wg0 app web.socket; "
-                               "if it fails again: journalctl -b -u wireguard-wg0")
+        self.assertEqual(
+            hint, "systemctl start wireguard-wg0 app web.socket; if it fails again: journalctl -b -u wireguard-wg0")
         self.assertFalse(any("netns exec" in c for c in self.commands))
 
     def test_missing_key_replaces_the_tunnel_problem(self):
@@ -214,7 +218,8 @@ class InspectTests(unittest.TestCase):
     def test_process_outside_namespace_and_wrong_resolver_are_critical(self):
         (self.root / "proc/1/ns/net").unlink()
         (self.root / "proc/1/ns/net").symlink_to("/proc/self/ns/user")
-        self.service("app", "ActiveState=active\nMainPID=1", str(self.key))
+        self.service("app", "ActiveState=active\nMainPID=1")
+        self.expected["resolvConf"] = str(self.key)
         self.assertEqual([p[:3] for p in self.problems()], [
             ("service", "critical", "app runs outside the namespace"),
             ("dns", "critical", "app does not see the namespace resolv.conf")])
@@ -261,8 +266,10 @@ class InspectTests(unittest.TestCase):
         cases = {
             "peers": ({"latest-handshakes": "", "allowed-ips": "", "-j route": "[]"}, "peers"),
             "allowed IPs": ({"allowed-ips": f"{PEER} 10.0.0.0/8"}, "peers"),
-            "route": ({"-j route": json.dumps([{"dst": "default", "dev": "eth0"}, {"dst": "default", "dev": "wg0"}])},
-                      "routes"),
+            "route": (
+                {"-j route": json.dumps([{"dst": "default", "dev": "eth0"}, {"dst": "default", "dev": "wg0"}])},
+                "routes",
+            ),
         }
         self.assertEqual(self.problems(), [])
         for name, (changes, code) in cases.items():
@@ -283,10 +290,10 @@ class InspectTests(unittest.TestCase):
         # connectToHost listeners are wanted by the WireGuard unit and must be active.
         host = "vpn-confinement-host@test-8989"
         self.expected["helperSockets"] = [host]
-        self.answer(f"show {host}.socket", f"ActiveState=inactive\nWantedBy=wireguard-wg0.service\n"
-                    f"NetworkNamespacePath={self.root}/netns/test")
-        self.assertIn(("socket", "degraded", f"{host}.socket is stopped", f"systemctl start {host}.socket"),
-                      self.problems())
+        properties = f"ActiveState=inactive\nWantedBy=wireguard-wg0.service\nNetworkNamespacePath={self.root}/netns/test"
+        self.answer(f"show {host}.socket", properties)
+        stopped = ("socket", "degraded", f"{host}.socket is stopped", f"systemctl start {host}.socket")
+        self.assertIn(stopped, self.problems())
 
     def test_main_prints_one_verdict_per_namespace_and_sets_status(self):
         report = self.inspect()

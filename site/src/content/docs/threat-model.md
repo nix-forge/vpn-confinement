@@ -21,7 +21,7 @@ separate trust concerns. See [WireGuard limitations](https://www.wireguard.com/k
 | No fallback during outage or restart | Namespace routing, interface-scoped policy, `BindsTo` and `PartOf` | Reachability is not the same as systemd unit state |
 | DNS stays in the tunnel | Generated resolver files, blocked host resolver IPC, DNS port rules | Encrypted DNS through allowed tunnel egress can bypass resolver choice |
 | No IPv6 leak | IPv6 disabled by default via sysctls, nftables and address families | Tunnelled IPv6 needs a provider address and routes |
-| Host addresses stay hidden | `ProtectProc`, `PrivatePIDs` unless the UID is unique, blocked network-manager and systemd sockets | Hostname and `/etc/machine-id` remain visible |
+| Host addresses stay hidden | `ProtectProc`, `PrivatePIDs` unless the service has a dynamic user whose name nothing else uses, blocked network-manager and systemd sockets | Hostname, `/etc/machine-id` and static configuration in `/etc` and the Nix store, such as hosts entries, static addresses and saved network names, remain readable |
 | Host ingress is explicit | Optional veth, host-source rules, forward drop in the host namespace | Replies to permitted connections can carry application data |
 | A compromised service has few privileges | Non-root, unshared service user, no capabilities, systemd sandbox, `/run/systemd` allowlist | Upstream modules and user overrides can change effective settings |
 
@@ -44,8 +44,8 @@ sandbox applies are checked as
 The service user is part of the boundary. Anything that runs unconfined as the
 same user, such as a login session or another service, can read and write the
 same files and act on what the confined service leaves there. Evaluation flags
-login users, privileged groups and, without `PrivatePIDs`, users shared with
-unconfined units; see
+login users, `PAMName`, privileged groups and, without `PrivatePIDs`, accounts
+shared with units outside the namespace; see
 [Root and privileges](../guides/security-exceptions/#root-and-privileges).
 
 ## Profiles
@@ -60,10 +60,13 @@ defense.
 Each [security exception](../guides/security-exceptions/) weakens a guarantee
 and is off by default. `connectToHost.tcp` also lets the service open
 connections to chosen host loopback ports, where the host application acts for
-it with whatever trust it gives local clients. Answering a host connection is
-not a claim that every byte the application produces passes through WireGuard:
-keep host-facing administration local, or protect it with authentication and
-TLS.
+it with whatever trust it gives local clients. Whatever that application sends
+onward, such as a host proxy's connections, leaves on the host network outside
+the tunnel and the egress policy; see
+[Connections to the host](../guides/security-exceptions/#connections-to-the-host).
+Answering a host connection is not a claim that every byte the application
+produces passes through WireGuard: keep host-facing administration local, or
+protect it with authentication and TLS.
 
 ## Failure semantics
 
@@ -82,5 +85,6 @@ IPC path, application bug, or administrator override.
 
 The module does not provide HTTPS inspection, a full application sandbox,
 protection against compromised host root, provider port-forwarding leases, or
-OpenVPN or container backends. Its supported backend is
-`networking.wireguard.interfaces` on NixOS unstable.
+OpenVPN or container backends. Its supported backend is the scripted
+`networking.wireguard.interfaces` on NixOS unstable; the networkd backend
+(`networking.wireguard.useNetworkd`) fails evaluation.
