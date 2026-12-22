@@ -12,14 +12,16 @@ sudo vpn-confinement-doctor vpn --json
 ```
 
 It prints one verdict per namespace, then each problem with a `fix:` line that
-you can run as printed:
+you can paste into a root shell as printed. A `note:` line before it, if any,
+says what the command affects:
 
 ```text
 vpn: 1 problem, 1 critical
   wg0; balanced profile; service policy profile; DNS strict; IPv6 disable
   host link: namespace 169.254.18.2, host 169.254.18.1; published TCP 8080
   critical: namespace firewall differs from the configuration: traffic may not be filtered
-    fix: ip netns exec vpn /nix/store/…/nft -f /nix/store/…-namespace.nft (replaces only this table)
+    note: This replaces only this table.
+    fix: ip netns exec vpn /nix/store/…/nft -f /nix/store/…-namespace.nft
   exception: my-app: vpn.allowPrivilegedCommands
   service my-app: active, in namespace
   handshakes: 42 s ago

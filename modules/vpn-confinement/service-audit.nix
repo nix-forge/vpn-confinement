@@ -125,6 +125,17 @@ let
   account =
     users: service:
     lib.findFirst (account: account.name == toString (accountName service)) null (lib.attrValues users);
+  # A numeric User names a uid, not an account: the checks that look up the
+  # account by name cannot see it. 0 is root and checked as such.
+  numericUid =
+    service:
+    let
+      name = toString (accountName service);
+    in
+    if builtins.match "[0-9]+" name != null && builtins.match "0+" name == null then
+      lib.toIntBase10 name
+    else
+      null;
 
   within = parent: path: path == parent || lib.hasPrefix "${lib.removeSuffix "/" parent}/" path;
   # Trailing slashes name the same path, and /var/run links to /run.
@@ -135,9 +146,9 @@ let
       trimmed = if match == null then path else builtins.head match;
     in
     if within "/var/run" trimmed then "/run" + lib.removePrefix "/var/run" trimmed else trimmed;
-  # Paths whose real location the check cannot read: //, . or .. parts and
-  # specifiers such as %t (/run).
-  unclear = path: builtins.match ".*(//|/[.][.]?(/.*)?|%.*)" path != null;
+  # Paths whose real location the check cannot read: //, . or .. parts,
+  # specifiers such as %t (/run), and the quotes and C escapes systemd decodes.
+  unclear = path: builtins.match ".*(//|/[.][.]?(/.*)?|[%\"'\\].*)" path != null;
   # Regular log and state files; anything else may be a host socket.
   logPath = path: builtins.match "/var/(log|lib)/.+" path != null && !unclear path;
 
@@ -155,6 +166,7 @@ in
     boolean
     unitUser
     accountName
+    numericUid
     commandFields
     ;
 
@@ -278,6 +290,23 @@ in
       )
     );
 
+  # Whether another unit's numeric User may be this service's uid: the
+  # account's uid if known, any uid if NixOS allocates it, and the
+  # DynamicUser range for an account users.users does not declare.
+  sharesUid =
+    users: service: other:
+    let
+      uid = numericUid other;
+      found = account users service;
+    in
+    uid != null
+    && (
+      if found == null then
+        uid >= 61184 && uid <= 65519
+      else
+        (found.uid or null) == null || found.uid == uid
+    );
+
   # Groups that control the host or start containers outside the namespace.
   privilegedGroups =
     users: service:
@@ -294,8 +323,9 @@ in
     );
 
   # Host paths PID 1 opens or binds for the service outside its sandbox:
-  # OpenFile= and Standard*= file targets that may be host sockets, and
-  # extra binds whose source overlaps a path the sandbox masks.
+  # OpenFile= and Standard*= file targets that may be host sockets, extra
+  # binds whose source overlaps a path the sandbox masks, and a root
+  # directory or image, under which the sandbox's masks name other paths.
   hostPathAccess =
     sandbox: serviceConfig:
     let
@@ -340,5 +370,7 @@ in
       "StandardError"
     ]
     ++ entries "BindPaths" unmasks
-    ++ entries "BindReadOnlyPaths" unmasks;
+    ++ entries "BindReadOnlyPaths" unmasks
+    ++ entries "RootDirectory" (_: true)
+    ++ entries "RootImage" (_: true);
 }

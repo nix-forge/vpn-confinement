@@ -21,6 +21,11 @@ nix fmt
 nix flake check --show-trace --system x86_64-linux
 ```
 
+The `eval` check reads its firewall tables back from the kernel in a
+throwaway user and network namespace, so it needs unprivileged user namespaces.
+Ubuntu 24.04 and later restrict them through AppArmor; allow them with
+`sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`.
+
 If you have access to additional platforms, also run:
 
 ```bash

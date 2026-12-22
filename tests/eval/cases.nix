@@ -73,13 +73,19 @@ let
     };
   };
 
-  # A login user, and a system user that an unconfined unit shares.
+  # A login user, a system user that an unconfined unit shares, and a
+  # system user with a fixed uid.
   accounts = {
     users.users = {
       alice.isNormalUser = true;
       media = {
         isSystemUser = true;
         group = "media";
+      };
+      fixed = {
+        isSystemUser = true;
+        group = "media";
+        uid = 400;
       };
     };
     users.groups.media = { };
@@ -216,6 +222,22 @@ let
         service.serviceConfig.PAMName = "login";
         expect = [ "sets PAMName" ];
       };
+      # The account checks look accounts up by name.
+      numeric-user = {
+        service.serviceConfig = static "1000";
+        expect = [ "numeric User 1000" ];
+      };
+      # A unique DynamicUser runs without PrivatePIDs; only hidepid then
+      # hides the host's processes.
+      protect-proc = {
+        service.serviceConfig.ProtectProc = "default";
+        expect = [ "ProtectProc = \"default\"" ];
+      };
+      protect-proc-ptraceable.service.serviceConfig.ProtectProc = "ptraceable";
+      protect-proc-private-pids.service.serviceConfig = {
+        ProtectProc = "default";
+        PrivatePIDs = true;
+      };
       groups = {
         service.serviceConfig.SupplementaryGroups = [ "docker" ];
         expect = [ "privileged groups docker" ];
@@ -233,6 +255,16 @@ let
         expect = [
           "BindReadOnlyPaths=/run/dbus/system_bus_socket, BindReadOnlyPaths=/var/run/nscd/socket:/srv/nscd"
         ];
+      };
+      # systemd removes quotes and decodes escapes; the check does not.
+      quoted-bind = {
+        service.serviceConfig.BindReadOnlyPaths = [ "\"/run/dbus/system_bus_socket\":/srv/bus" ];
+        expect = [ "BindReadOnlyPaths=\"/run/dbus/system_bus_socket\":/srv/bus" ];
+      };
+      # Under another root the sandbox's masks name other paths.
+      root-directory = {
+        service.serviceConfig.RootDirectory = "/run/root-directory";
+        expect = [ "RootDirectory=/run/root-directory" ];
       };
       log-file.service.serviceConfig.StandardOutput = "append:/var/log/log-file.log";
       quoted.service.serviceConfig.ExecStart = "'${bin "sleep"}' infinity\n";
@@ -597,6 +629,25 @@ in
         static-user = {
           service.serviceConfig = static "media";
           noWarn = [ "" ];
+        };
+        numeric-balanced = {
+          service.serviceConfig = static "1000";
+          warn = [ "numeric User 1000" ];
+        };
+        protect-proc-balanced = {
+          service.serviceConfig.ProtectProc = "default";
+          warn = [ "ProtectProc = \"default\"" ];
+        };
+        # A numeric User elsewhere may be the confined account's uid.
+        numeric-sharer = {
+          service.serviceConfig = static "fixed" // {
+            Type = "forking";
+          };
+          extra.systemd.services.numeric-sharer-host.serviceConfig = {
+            User = "400";
+            ExecStart = bin "true";
+          };
+          warn = [ "shares the account fixed with units outside the namespace (numeric-sharer-host)" ];
         };
         dynamic-shared = {
           extra.systemd.services.dynamic-shared-helper = dynamicAs "dynamic-shared";

@@ -38,7 +38,7 @@ let
             # Host-namespace table that drops forwarded traffic on the host link.
             forwardTable = if hostLink.enable then vpnLib.hostLinkTableName name else null;
           };
-          hostPorts = lib.unique ns.publishToHost.tcp;
+          publishedPorts = lib.unique ns.publishToHost.tcp;
           # The rulesets the module loads; the doctor compares live tables with them.
           tables = {
             namespace = "${(policies.namespace name ns).file}";

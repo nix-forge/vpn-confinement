@@ -16,10 +16,13 @@ acknowledgement keep warning in `balanced`.
   `dns.servers` stay reachable. Resolver files and host resolver blocking stay in
   place.
 - `dns.allowHostResolverIPC = true` gives the service access to nscd,
-  systemd-resolved and the system bus. Lookups then reach the host resolver,
-  which queries on the host network outside the tunnel, when nscd runs or when
-  the application calls systemd-resolved directly. glibc otherwise still uses the
-  generated resolver files. `highAssurance` rejects it.
+  systemd-resolved and the whole system bus. Lookups then reach the host
+  resolver, which queries on the host network outside the tunnel, when nscd runs
+  or when the application calls systemd-resolved directly. glibc otherwise still
+  uses the generated resolver files. Any other system bus service is reachable
+  too: NetworkManager and systemd-networkd expose the host's links and
+  addresses, and Avahi browses and resolves mDNS on the host LAN.
+  `highAssurance` rejects it.
 
 ## Endpoints
 
@@ -48,8 +51,14 @@ evaluation also flags:
   is off, can reach that unit's processes. The account is the static `User`, or
   the name `DynamicUser` derives from the unit, which template instances such as
   `name@a` and `name@b` share;
+- a numeric `User`, such as `User = "1000"`: the checks above look accounts up
+  by name, so they cannot verify it. Use a named account or `DynamicUser`;
 - `PAMName` opens a login session for the service user, which can start that
   user's manager outside the namespace;
+- `ProtectProc` other than `invisible`, `ptraceable` or `noaccess` while
+  `PrivatePIDs` is off: the service then reads other users' entries in the
+  host's `/proc`, including `/proc/<pid>/net` with the host's addresses and
+  connections;
 - the groups `root`, `wheel`, `docker`, `podman`, `libvirtd`, `lxd`,
   `incus-admin` and `kvm`, as `Group`, in `SupplementaryGroups` or among the
   user's groups, can control the host.
@@ -57,7 +66,10 @@ evaluation also flags:
 `balanced` warns, and `highAssurance` and `enforced` reject; there is no
 exception. Use `DynamicUser = true` or a dedicated system user. The module turns
 `PrivatePIDs` on unless the service has a dynamic user whose name no static
-account or other unit uses. A shared account with `PrivatePIDs` on passes, but
+account or other unit uses, or is `Type = "forking"`. Units are all the check
+sees: a dynamic name must also be unique across packaged units and NixOS
+containers, and a forking service's static user must not be used by cron jobs,
+`su` or `sudo -u` sessions or SSH logins. A shared account with `PrivatePIDs` on passes, but
 both sides still share files: an unconfined process that loads configuration,
 plugins or scripts the confined service can write runs them with the host
 network.
@@ -90,7 +102,12 @@ These hand the service a host connection that the namespace does not control:
   masks, such as `/run/systemd`, `/run/user`, `/run/dbus`, `/run/nscd`, the Nix
   daemon socket or a container engine socket (`/var/run` counts as `/run`), or
   under `/proc` or `/dev/fd`, whose paths can lead back to host files.
-  Binding a path onto itself, such as `/run`, keeps the deeper masks.
+  Binding a path onto itself, such as `/run`, keeps the deeper masks;
+- any of the paths above written with quotes, C escapes such as `\x2f`,
+  specifiers such as `%t`, or `//`, `.` and `..` parts: systemd decodes these,
+  and the check does not;
+- `RootDirectory` and `RootImage`: under another root the module's masks name
+  paths that do not exist, and the new root may hold host sockets.
 
 ### What `servicePolicy = "enforced"` checks
 

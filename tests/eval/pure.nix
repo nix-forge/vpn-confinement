@@ -310,7 +310,11 @@ lib.concatLists [
   # Paths PID 1 opens or binds outside the sandbox.
   (lib.concatLists (
     lib.mapAttrsToList (key: values: expect key (hostPaths key) true values) {
-      OpenFile = [ "/run/nscd/socket:nscd" ];
+      OpenFile = [
+        "/run/nscd/socket:nscd"
+        # systemd decodes C escapes: this is /run/nscd/socket.
+        "/var/lib/\\x2e\\x2e/run/nscd/socket:nscd"
+      ];
       StandardInput = [ "file:/run/systemd/resolve/io.systemd.Resolve" ];
       StandardOutput = [ "truncate:/var/lib/../../run/dbus/system_bus_socket" ];
       StandardError = [ "append:/tmp/log" ];
@@ -325,7 +329,13 @@ lib.concatLists [
         "/run/:/srv/run"
         "/proc/1/root/run/dbus:/srv/dbus"
         "/:/host"
+        # systemd removes quotes and decodes escapes.
+        "\"/run/dbus/system_bus_socket\":/srv/bus"
+        "-'/run/nscd/socket':/srv/nscd"
+        "/run/\\x64bus/system_bus_socket:/srv/bus"
       ];
+      RootDirectory = [ "/run" ];
+      RootImage = [ "/var/lib/image.raw" ];
       BindPaths = [ "/run/systemd/private:/srv/private" ];
     }
   ))

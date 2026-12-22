@@ -153,7 +153,7 @@ let
   # connectToHost: a socket in the namespace whose connections
   # systemd-socket-proxyd, in the host namespace, forwards to the same port
   # on the host's 127.0.0.1.
-  hostPorts = lib.concatLists (
+  hostProxies = lib.concatLists (
     lib.mapAttrsToList (
       name: ns:
       map (port: {
@@ -163,8 +163,9 @@ let
       }) (lib.unique ns.connectToHost.tcp)
     ) namespaces
   );
-  hostPortUnits = make: lib.listToAttrs (map (host: nameValuePair host.unit (make host)) hostPorts);
-  hostPortSocket =
+  hostProxyUnits =
+    make: lib.listToAttrs (map (host: nameValuePair host.unit (make host)) hostProxies);
+  hostProxySocket =
     host:
     mkMerge [
       (bindTo [ (netnsUnit host.name) ])
@@ -184,7 +185,7 @@ let
         };
       }
     ];
-  hostPortProxy = host: {
+  hostProxyService = host: {
     description = "Forward namespace ${host.name} connections to host port ${host.port}";
     # A new namespace needs a new listener; stop with the old one.
     bindsTo = [ "${host.unit}.socket" ];
@@ -262,9 +263,9 @@ in
       (mapAttrs' (
         name: ns: nameValuePair "wireguard-${ns.wireguard.interface}" (wireguardService name ns)
       ) namespaces)
-      (hostPortUnits hostPortProxy)
+      (hostProxyUnits hostProxyService)
     ];
-    systemd.sockets = hostPortUnits hostPortSocket;
+    systemd.sockets = hostProxyUnits hostProxySocket;
     networking.wireguard.interfaces = mapAttrs' (
       name: ns: nameValuePair ns.wireguard.interface (wireguardInterface name ns)
     ) namespaces;

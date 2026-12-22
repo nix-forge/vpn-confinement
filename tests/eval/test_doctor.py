@@ -76,7 +76,7 @@ class InspectTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.expected = {
             "interface": "wg0", "interfaceKind": "wireguard", "hostLinkInterface": "vn-test",
-            "dns": "strict", "ipv6": "disable", "hostPorts": [8080],
+            "dns": "strict", "ipv6": "disable", "publishedPorts": [8080],
             "securityProfile": "balanced", "servicePolicy": "enforced",
             "tables": {"namespace": "/ns.nft", "endpoint": None, "hostLink": "/host.nft"},
             "endpointTable": "vpnc_pin_test", "socketNamespace": None,
@@ -122,6 +122,9 @@ class InspectTests(unittest.TestCase):
     def problems(self):
         return [(p["code"], p["severity"], p["message"], p["hint"]) for p in self.inspect()["problems"]]
 
+    def notes(self):
+        return [p["note"] for p in self.inspect()["problems"]]
+
     def test_healthy_namespace_has_ok_verdict_and_readable_text(self):
         self.service("app", "ActiveState=active\nMainPID=1")
         self.expected["exceptions"] = ["app: vpn.allowRoot", "connectToHost.tcp 8989: reaches the host"]
@@ -149,8 +152,11 @@ class InspectTests(unittest.TestCase):
                 [(code, severity, message, hint)] = self.problems()
                 self.assertEqual((code, severity), ("firewall", "critical"))
                 self.assertIn(word, message)
-                self.assertEqual(hint, "ip netns exec test @nft@ -f /ns.nft (replaces only this table)")
-        self.assertTrue(doctor.render(self.inspect()).startswith("test: 1 problem, 1 critical\n  "))
+                self.assertEqual(hint, "ip netns exec test @nft@ -f /ns.nft")
+        text = doctor.render(self.inspect())
+        self.assertTrue(text.startswith("test: 1 problem, 1 critical\n  "))
+        # Prose stays off the fix line, so the line can be pasted into a shell.
+        self.assertIn("\n    note: This replaces only this table.\n    fix: ip netns exec test @nft@ -f /ns.nft", text)
 
     def test_stopped_tunnel_is_one_problem_that_starts_everything(self):
         self.service("app", "ActiveState=inactive\nWantedBy=multi-user.target")
@@ -163,7 +169,7 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(code, "tunnel")
         self.assertEqual(message, "tunnel is down: wireguard-wg0 is failed")
         self.assertEqual(
-            hint, "systemctl start wireguard-wg0 app web.socket; if it fails again: journalctl -b -u wireguard-wg0")
+            hint, "systemctl start wireguard-wg0 app web.socket || journalctl -b -u wireguard-wg0")
         self.assertFalse(any("netns exec" in c for c in self.commands))
 
     def test_missing_key_replaces_the_tunnel_problem(self):
@@ -172,7 +178,7 @@ class InspectTests(unittest.TestCase):
         [(code, _, message, hint)] = self.problems()
         self.assertEqual(code, "key")
         self.assertIn("is missing, so wireguard-wg0 cannot start", message)
-        self.assertTrue(hint.endswith("then: systemctl start wireguard-wg0"))
+        self.assertEqual(hint, "systemctl start wireguard-wg0")
 
     def test_exposed_key_is_critical_unless_acknowledged(self):
         self.key.chmod(0o644)
@@ -185,8 +191,8 @@ class InspectTests(unittest.TestCase):
         (self.root / "netns/test").unlink()
         [(code, _, _, hint)] = self.problems()
         self.assertEqual(code, "namespace")
-        self.assertTrue(hint.startswith("systemctl restart vpn-confinement-netns@test && systemctl start wireguard-wg0 app"))
-        self.assertIn("restarts WireGuard and every confined service", hint)
+        self.assertEqual(hint, "systemctl restart vpn-confinement-netns@test && systemctl start wireguard-wg0 app")
+        self.assertEqual(self.notes(), ["This restarts WireGuard and every confined service."])
 
     def test_changing_units_suppress_every_other_check(self):
         self.service("job", "ActiveState=activating\nType=oneshot")
@@ -199,7 +205,7 @@ class InspectTests(unittest.TestCase):
 
     def test_service_state_counts_toward_the_verdict(self):
         cases = {
-            "ActiveState=failed": ("app failed", "journalctl -b -u app shows why; then: systemctl restart app"),
+            "ActiveState=failed": ("app failed", "journalctl -b -u app"),
             "ActiveState=activating\nSubState=auto-restart": ("app keeps failing and restarting", None),
             "ActiveState=inactive\nWantedBy=multi-user.target": ("app is stopped", "systemctl start app"),
             "ActiveState=inactive\nWantedBy=multi-user.target\nTriggeredBy=app.socket": None,
@@ -241,7 +247,8 @@ class InspectTests(unittest.TestCase):
         self.host["-d link show"] = json.dumps([link("lo"), link("vn-test", "veth")])
         [(code, _, _, hint)] = self.problems()
         self.assertEqual(code, "wireguard")
-        self.assertIn("restarts every confined service", hint)
+        self.assertEqual(hint, "systemctl restart wireguard-wg0 && systemctl start wireguard-wg0")
+        self.assertEqual(self.notes(), ["This restarts every confined service."])
         self.assertFalse(any("@wg@" in c or "route" in c for c in self.commands))
 
     def test_host_forward_guard_and_pinning_tables_are_compared(self):
@@ -250,8 +257,8 @@ class InspectTests(unittest.TestCase):
         self.assertIn("@ip@ netns exec outer @nft@ --stateless list table inet vpnc_pin_test", self.commands)
         self.host |= {"inet vpnc_host_link_test": None, "inet vpnc_pin_test": PIN + " "}
         self.assertEqual([(p[0], p[1], p[3]) for p in self.problems()], [
-            ("hostlink", "critical", "@nft@ -f /host.nft (replaces only this table)"),
-            ("pinning", "critical", "ip netns exec outer @nft@ -f /pin.nft (replaces only this table)")])
+            ("hostlink", "critical", "@nft@ -f /host.nft"),
+            ("pinning", "critical", "ip netns exec outer @nft@ -f /pin.nft")])
 
     def test_enabled_ipv6_sysctl_is_reported(self):
         self.host["@cat@"] = "1\n0\n1\n1\n1"

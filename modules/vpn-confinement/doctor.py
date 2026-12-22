@@ -39,7 +39,7 @@ Exit status: 0 no problems, 1 problems found, 2 invalid arguments or not root.
 
 --json prints one object per namespace: namespace, configured (build-time
 manifest), verdict ("ok" or "problems"), problems [{code, severity ("critical"
-or "degraded"), message, hint}], exceptions, namespaceExists, units
+or "degraded"), message, hint (one command line), note (prose or null)}], exceptions, namespaceExists, units
 {unit: ActiveState}, firewall, hostForwardGuard, endpointPinning ("match",
 "differs", "missing" or "unknown"; null if not checked), interfaces
 {name: {kind, mtu, up}}, ipv6Disabled, routesIPv4, routesIPv6,
@@ -150,8 +150,9 @@ def wanted(unit):
 def inspect(name, c):
     problems = []
 
-    def problem(code, severity, message, hint):
-        problems.append({"code": code, "severity": severity, "message": message, "hint": hint})
+    # hint is one command line that can be pasted as is; note holds any prose.
+    def problem(code, severity, message, hint, note=None):
+        problems.append({"code": code, "severity": severity, "message": message, "hint": hint, "note": note})
 
     iface, tables = c["interface"], c["tables"]
     netns_unit, wg_unit = f"vpn-confinement-netns@{name}", f"wireguard-{iface}"
@@ -194,7 +195,8 @@ def inspect(name, c):
     if changing:
         problem(
             "changing", "degraded", "units are changing state: " + ", ".join(changing),
-            "rerun vpn-confinement-doctor in a few seconds; if this persists: systemctl status " + " ".join(changing))
+            "systemctl status " + " ".join(changing),
+            "Rerun vpn-confinement-doctor in a few seconds; if this persists, check the units' status.")
         return finish()
     down = [u for u in tunnel if active[u] != "active"]
     for path in c["keyFiles"]:
@@ -202,37 +204,39 @@ def inspect(name, c):
         if issue == "exposed":
             problem(
                 "key", "critical", f"WireGuard key file {path} is not private to root",
-                f"chown root:root {path} && chmod 0400 {path}")
+                f"chown root:root {path} && chmod 0600 {path}")
         elif issue and down:
             problem(
                 "key", "degraded", f"WireGuard key file {path} is missing, so {wg_unit} cannot start",
-                f"install the key at {path} (owner root, mode 0400), then: {start}")
+                start, f"Install the key at {path} (owner root, mode 0600), then start the tunnel.")
         elif issue:
             problem(
                 "key", "degraded",
                 f"WireGuard key file {path} is missing; the running tunnel keeps working but will not start again",
-                f"restore {path} (owner root, mode 0400)")
+                f"chown root:root {path} && chmod 0600 {path}",
+                f"Restore {path} (owner root, mode 0600) before {wg_unit} restarts.")
     if down and not any(p["code"] == "key" and p["severity"] == "degraded" for p in problems):
         # Name the failed unit: the others stopped because they depend on it.
         cause = next((u for u in down if active[u] == "failed"), wg_unit if wg_unit in down else down[0])
-        hint = start
-        if active[cause] == "failed":
-            hint += f"; if it fails again: journalctl -b -u {cause}"
+        # systemctl start fails when the unit does, which prints its journal.
+        hint = start + (f" || journalctl -b -u {cause}" if active[cause] == "failed" else "")
         problem("tunnel", "degraded", f"tunnel is down: {cause} is {active[cause]}", hint)
     elif not down and not exists:
         problem(
             "namespace", "degraded",
             f"{ns_path} was removed outside systemd; running services keep the old namespace, "
             "but nothing in it can be checked or started",
-            f"systemctl restart {netns_unit} && {start} (restarts WireGuard and every confined service)")
+            f"systemctl restart {netns_unit} && {start}", "This restarts WireGuard and every confined service.")
     if down or not exists:
         return finish()
 
     inside = [IP, "netns", "exec", name]
 
     def reload(netns, ruleset):
-        command = f"{NFT} -f {ruleset} (replaces only this table)"
+        command = f"{NFT} -f {ruleset}"
         return f"ip netns exec {netns} {command}" if netns else command
+
+    replaces_table = "This replaces only this table."
 
     firewall = report["firewall"] = table_state(inside, tables["namespace"], "vpnc")
     if firewall == "unknown":
@@ -243,7 +247,7 @@ def inspect(name, c):
         problem("firewall", "critical", {
             "missing": "namespace firewall is missing: traffic is not filtered",
             "differs": "namespace firewall differs from the configuration: traffic may not be filtered",
-        }[firewall], reload(name, tables["namespace"]))
+        }[firewall], reload(name, tables["namespace"]), replaces_table)
 
     links = json_command(inside + [IP, "-j", "-d", "link", "show"])
     interfaces = report["interfaces"] = {
@@ -258,46 +262,54 @@ def inspect(name, c):
     kinds = {"lo": None, iface: c["interfaceKind"]}
     if c["hostLinkInterface"]:
         kinds[c["hostLinkInterface"]] = "veth"
-    rebuild = f"systemctl restart {netns_unit} && {start} (restarts WireGuard and every confined service)"
-    restart_wg = f"systemctl restart {wg_unit} && {start} (restarts every confined service)"
+    rebuild = f"systemctl restart {netns_unit} && {start}"
+    rebuild_note = "This restarts WireGuard and every confined service."
+    restart_wg = f"systemctl restart {wg_unit} && {start}"
+    restart_wg_note = "This restarts every confined service."
     tunnel_up = links is not None and iface in interfaces
     if links is None:
         problem("interfaces", "degraded", "cannot list namespace interfaces", f"ip -n {name} -d link show")
     elif iface not in interfaces:
-        problem("wireguard", "degraded", f"WireGuard interface {iface} is missing from the namespace", restart_wg)
+        problem(
+            "wireguard", "degraded", f"WireGuard interface {iface} is missing from the namespace", restart_wg,
+            restart_wg_note)
     unexpected = sorted(
         n for n, i in interfaces.items() if n not in kinds and not (n in FALLBACK_TUNNELS and not i["up"]))
     if unexpected:
         shown = ", ".join(n if n.isprintable() else repr(n) for n in unexpected)
-        problem("interfaces", "critical", "unexpected interfaces in namespace: " + shown, rebuild)
+        problem("interfaces", "critical", "unexpected interfaces in namespace: " + shown, rebuild, rebuild_note)
     for link, kind in kinds.items():
         if link not in interfaces:
             if links is not None and link != iface:
-                problem("interfaces", "degraded", f"interface {link} is missing", rebuild)
+                problem("interfaces", "degraded", f"interface {link} is missing", rebuild, rebuild_note)
         elif interfaces[link]["kind"] != kind:
             actual = interfaces[link]["kind"] or "none"
             problem(
-                "interfaces", "critical", f"interface {link} has kind {actual}, expected {kind or 'none'}", rebuild)
+                "interfaces", "critical", f"interface {link} has kind {actual}, expected {kind or 'none'}", rebuild,
+                rebuild_note)
     # A kernel booted with ipv6.disable=1 has no IPv6 sysctls in any namespace.
     if c["ipv6"] == "disable" and os.path.isdir(f"{PROC}/sys/net/ipv6"):
         names = ["all", "default", *(n for n in kinds if n in interfaces)]
         values = command(inside + [CAT, *(f"{PROC}/sys/net/ipv6/conf/{n}/disable_ipv6" for n in names)])
         report["ipv6Disabled"] = (values or "").split() == ["1"] * len(names)
         if not report["ipv6Disabled"]:
-            problem("ipv6", "critical", "IPv6 is not disabled on every namespace interface", rebuild)
+            problem("ipv6", "critical", "IPv6 is not disabled on every namespace interface", rebuild, rebuild_note)
 
     if tunnel_up:
         routes = report["routesIPv4"] = json_command(inside + [IP, "-j", "route", "show", "table", "all"])
         routes6 = report["routesIPv6"] = json_command(inside + [IP, "-6", "-j", "route", "show", "table", "all"])
         all_routes = (routes or []) + (routes6 or [])
-        route_hint = f"check networking.wireguard.interfaces.{iface}.peers.*.allowedIPs, then: {restart_wg}"
+        route_note = f"Check networking.wireguard.interfaces.{iface}.peers.*.allowedIPs. {restart_wg_note}"
         if routes is None or routes6 is None:
             problem("routes", "degraded", "cannot inspect routes", f"ip -n {name} route show table all")
         if any(r.get("dst") == "default" and r.get("dev") != iface for r in all_routes):
             problem(
-                "routes", "critical", "default route does not use the configured WireGuard interface", route_hint)
+                "routes", "critical", "default route does not use the configured WireGuard interface", restart_wg,
+                route_note)
         if not any(r.get("dev") == iface and r.get("type", "unicast") == "unicast" for r in all_routes):
-            problem("routes", "degraded", "no usable route through the configured WireGuard interface", route_hint)
+            problem(
+                "routes", "degraded", "no usable route through the configured WireGuard interface", restart_wg,
+                route_note)
         # One `wg show` field lists every peer with its allowed IPs; keys are hashed at once.
         allowed = command(inside + [WG, "show", iface, "allowed-ips"])
         try:
@@ -309,10 +321,11 @@ def inspect(name, c):
             installed = None
         report["installedPeerCount"] = len(installed or {})
         if allowed is None:
-            problem("wireguard", "degraded", f"cannot read WireGuard interface {iface}", restart_wg)
+            problem("wireguard", "degraded", f"cannot read WireGuard interface {iface}", restart_wg, restart_wg_note)
         elif installed != {p["keyHash"]: networks(p["allowedIPs"]) for p in c["peers"]}:
             problem(
-                "peers", "degraded", "installed WireGuard peers or allowed IPs do not match configuration", restart_wg)
+                "peers", "degraded", "installed WireGuard peers or allowed IPs do not match configuration", restart_wg,
+                restart_wg_note)
         for line in (command(inside + [WG, "show", iface, "latest-handshakes"]) or "").splitlines():
             columns = line.split()
             if len(columns) == 2 and columns[1].isdigit():
@@ -327,7 +340,7 @@ def inspect(name, c):
                 "hostlink", "critical",
                 f"host forward-drop table {host['forwardTable']} is {guard}: "
                 f"the host may forward traffic through {host['interface']}",
-                reload(None, tables["hostLink"]))
+                reload(None, tables["hostLink"]), replaces_table)
     if tables["endpoint"]:
         outer = None if c["socketNamespace"] in (None, "init") else c["socketNamespace"]
         pin = report["endpointPinning"] = table_state(
@@ -337,7 +350,7 @@ def inspect(name, c):
                 "pinning", "critical",
                 f"endpoint-pinning table {c['endpointTable']} is {pin}: "
                 "WireGuard is not pinned to the configured endpoints",
-                reload(outer, tables["endpoint"]))
+                reload(outer, tables["endpoint"]), replaces_table)
 
     ns_id, resolv_conf = stat_or_none(ns_path), stat_or_none(c["resolvConf"])
     sockets = set(c["sockets"]) | set(c["helperSockets"])
@@ -348,7 +361,9 @@ def inspect(name, c):
             for s in unit.get(field, "").split() if s.endswith(".socket"))
         if active[svc] == "failed" or unit.get("SubState") == "auto-restart":
             what = "failed" if active[svc] == "failed" else "keeps failing and restarting"
-            problem("service", "degraded", f"{svc} {what}", f"journalctl -b -u {svc} shows why; then: systemctl restart {svc}")
+            problem(
+                "service", "degraded", f"{svc} {what}", f"journalctl -b -u {svc}",
+                f"Fix the cause the journal shows, then: systemctl restart {svc}")
         elif active[svc] == "inactive" and wanted(unit):
             problem("service", "degraded", f"{svc} is stopped", f"systemctl start {svc}")
         if entry["mainPID"] > 0:
@@ -357,7 +372,7 @@ def inspect(name, c):
             if not entry["processAttached"]:
                 problem(
                     "service", "critical", f"{svc} runs outside the namespace",
-                    f"check systemd.services.{svc}.vpn.enable, then: systemctl restart {svc}")
+                    f"systemctl restart {svc}", f"Check that systemd.services.{svc}.vpn.enable is true.")
             entry["resolvConfBound"] = same_file(rooted_stat(f"{root}/root", "/etc/resolv.conf"), resolv_conf)
             if not entry["resolvConfBound"]:
                 problem("dns", "critical", f"{svc} does not see the namespace resolv.conf", f"systemctl restart {svc}")
@@ -368,11 +383,13 @@ def inspect(name, c):
         if path != str(ns_path):
             problem(
                 "socket", "critical", f"{socket}.socket listens outside the namespace",
-                f"set systemd.sockets.{socket}.vpn.enable = true, or stop using this socket")
+                f"systemctl stop {socket}.socket",
+                f"Set systemd.sockets.{socket}.vpn.enable = true, or stop using this socket.")
         elif unit.get("ActiveState") == "failed":
             problem(
                 "socket", "degraded", f"{socket}.socket failed",
-                f"journalctl -b -u {socket}.socket shows why; then: systemctl restart {socket}.socket")
+                f"journalctl -b -u {socket}.socket",
+                f"Fix the cause the journal shows, then: systemctl restart {socket}.socket")
         elif unit.get("ActiveState") == "inactive" and wanted(unit):
             problem("socket", "degraded", f"{socket}.socket is stopped", f"systemctl start {socket}.socket")
     return finish()
@@ -392,12 +409,15 @@ def render(item):
     lines = [f"{item['namespace']}: {verdict}", "  " + "; ".join(facts)]
     host = c["host"]
     if host.get("nsAddressIPv4"):
-        ports = ", ".join(map(str, c["hostPorts"])) or "none"
+        ports = ", ".join(map(str, c["publishedPorts"])) or "none"
         lines.append(
             f"  host link: namespace {host['nsAddressIPv4']}, host {host['hostAddressIPv4']}; published TCP {ports}")
     for p in problems:
         label = "critical" if p["severity"] == "critical" else "problem"
-        lines += [f"  {label}: {p['message']}", f"    fix: {p['hint']}"]
+        lines.append(f"  {label}: {p['message']}")
+        if p.get("note"):
+            lines.append(f"    note: {p['note']}")
+        lines.append(f"    fix: {p['hint']}")
     lines += [f"  exception: {e}" for e in item["exceptions"]]
     for name, service in item["services"].items():
         attached = {True: "in namespace", False: "OUTSIDE namespace"}.get(

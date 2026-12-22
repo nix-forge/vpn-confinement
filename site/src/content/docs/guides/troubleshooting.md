@@ -27,7 +27,9 @@ prevents.
 | Confined app cannot reach a host service | By design: the confined side cannot open connections to the host | Add the port to [`connectToHost.tcp`](../common-deployments/#reach-a-host-service) |
 | Evaluation rejects `connectToHost.tcp` port 53 or 853 | A host resolver reached there resolves names outside the tunnel | Use the provider's resolver in `dns.servers` |
 | Service fails to open a host socket or file under `/run` | Host IPC is blocked to keep the service from acting outside the namespace | Move that work into a separate, unconfined unit |
-| Evaluation rejects or warns about the service user | Root, a login user, `PAMName`, a privileged group, or an account shared with units outside the namespace while `PrivatePIDs` is off; `balanced` warns where `highAssurance` and `enforced` reject | Set `DynamicUser = true` or a dedicated system `User`; remove `PAMName` |
+| Evaluation rejects or warns about the service user | Root, a login user, a numeric `User`, `PAMName`, a privileged group, or an account shared with units outside the namespace while `PrivatePIDs` is off; `balanced` warns where `highAssurance` and `enforced` reject | Set `DynamicUser = true` or a named system `User`; remove `PAMName` |
+| Evaluation flags `ProtectProc` | `PrivatePIDs` is off and `ProtectProc` is not `invisible`, `ptraceable` or `noaccess`, so the host's `/proc` shows other processes | Set `ProtectProc = "invisible"`, or leave `PrivatePIDs` on |
+| Stopping a service takes 90 seconds | With `PrivatePIDs` the main process is PID 1, which ignores `SIGTERM` without a handler (shell scripts, `python -m http.server`, some daemons); systemd waits for `TimeoutStopSec` | Run the program under a handler, for example `ExecStart = "${pkgs.tini}/bin/tini -- <command>"`, or set `PrivatePIDs = false` if no other unit shares the account |
 | Evaluation warns about `+` or `!` command prefixes | The upstream module runs privileged setup commands | Review them, then set `vpn.allowPrivilegedCommands = true` |
 
 A service that is active but cannot reach anything usually means the tunnel is

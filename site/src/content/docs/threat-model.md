@@ -21,7 +21,7 @@ separate trust concerns. See [WireGuard limitations](https://www.wireguard.com/k
 | No fallback during outage or restart | Namespace routing, interface-scoped policy, `BindsTo` and `PartOf` | Reachability is not the same as systemd unit state |
 | DNS stays in the tunnel | Generated resolver files, blocked host resolver IPC, DNS port rules | Encrypted DNS through allowed tunnel egress can bypass resolver choice |
 | No IPv6 leak | IPv6 disabled by default via sysctls, nftables and address families | Tunnelled IPv6 needs a provider address and routes |
-| Host addresses stay hidden | `ProtectProc`, `PrivatePIDs` unless the service has a dynamic user whose name nothing else uses, blocked network-manager and systemd sockets | Hostname, `/etc/machine-id` and static configuration in `/etc` and the Nix store, such as hosts entries, static addresses and saved network names, remain readable |
+| Host addresses stay hidden | `ProtectProc`, `PrivatePIDs` unless the service has a dynamic user whose name nothing else uses or is `Type = "forking"`, blocked network-manager and systemd sockets | Hostname, `/etc/machine-id` and static configuration in `/etc` and the Nix store, such as hosts entries, static addresses and saved network names, remain readable |
 | Host ingress is explicit | Optional veth, host-source rules, forward drop in the host namespace | Replies to permitted connections can carry application data |
 | A compromised service has few privileges | Non-root, unshared service user, no capabilities, systemd sandbox, `/run/systemd` allowlist | Upstream modules and user overrides can change effective settings |
 

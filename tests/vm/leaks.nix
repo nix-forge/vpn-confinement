@@ -415,7 +415,8 @@ in
           assert client.succeed("systemctl show chatter-b -p MainPID --value") == b_pid
 
       with subtest("host links reach only declared ports"):
-          client.succeed("curl -sf --max-time 3 http://${(hostLink "a").nsAddressIPv4}:8080 >/dev/null")
+          # The switch back restarted web-a; wait for it to listen again.
+          client.wait_until_succeeds("curl -sf --max-time 3 http://${(hostLink "a").nsAddressIPv4}:8080 >/dev/null", timeout=30)
           client.succeed("curl -sf --max-time 3 http://${(hostLink "b").nsAddressIPv4}:8080 >/dev/null")
           client.fail("curl -sf --max-time 3 http://${(hostLink "a").nsAddressIPv4}:8081")
           # connectToHost: a reaches host port 9000 at its own 127.0.0.1, and nothing else.

@@ -87,7 +87,7 @@ let
       ipv6PeerRanges = (vpnLib.splitFamilies (concatMap (peer: peer.allowedIPs or [ ]) peers)).ipv6;
       socketNamespace = ns.wireguard.socketNamespace;
       hostResolverPorts = lib.intersectLists [ 53 853 ] ns.connectToHost.tcp;
-      hostPortClash = lib.unique (
+      connectClash = lib.unique (
         lib.intersectLists ns.connectToHost.tcp (ns.publishToHost.tcp ++ ns.ingress.fromTunnel.tcp)
       );
     in
@@ -121,8 +121,8 @@ let
           )
           "${p}.wireguard.peer is ignored because ${w} also sets privateKeyFile, ips or peers. Use either the wireguard.peer shorthand or ${w}, not both."
         )
-        (check (hostPortClash == [ ])
-          "${p}.connectToHost.tcp ports ${concatStringsSep ", " (map toString hostPortClash)} are also listeners in publishToHost.tcp or ingress.fromTunnel.tcp. A port in the namespace cannot both reach a host service and accept connections; use different ports."
+        (check (connectClash == [ ])
+          "${p}.connectToHost.tcp ports ${concatStringsSep ", " (map toString connectClash)} are also listeners in publishToHost.tcp or ingress.fromTunnel.tcp. A port in the namespace cannot both reach a host service and accept connections; use different ports."
         )
         (check (hostResolverPorts == [ ] || ns.dns.allowHostResolverIPC)
           "${p}.connectToHost.tcp includes the resolver ports ${concatStringsSep ", " (map toString hostResolverPorts)}: a host resolver reached through them resolves names outside the tunnel and bypasses dns.mode = \"strict\". Remove them${
@@ -284,16 +284,20 @@ let
         ) service.vpn.sandbox
       );
       # Units outside this namespace that run as the same account: User=,
-      # or the DynamicUser name that template instances and User= share.
+      # the DynamicUser name that template instances and User= share, or a
+      # numeric User that may be the account's uid.
       account = audit.accountName service;
       sharedWith = lib.attrNames (
         filterAttrs (
           _: unit:
           (unit.enable or true)
           && !(unit.vpn.enable && unit.vpn.namespace == name)
-          && audit.accountName unit == account
+          && (audit.accountName unit == account || audit.sharesUid config.users.users service unit)
         ) services
       );
+      privatePIDs = audit.boolean (serviceConfig.PrivatePIDs or false);
+      protectProc = toString (lib.last ([ "default" ] ++ lib.toList (serviceConfig.ProtectProc or [ ])));
+      numericUid = audit.numericUid service;
       groups = audit.privilegedGroups config.users.users service;
       libraryPath = service.environment.LD_LIBRARY_PATH or null;
       interfaces = serviceConfig.RestrictNetworkInterfaces or [ ];
@@ -326,14 +330,30 @@ let
                 message = "${s} drops vpn-confinement sandbox entries from its final serviceConfig: ${concatStringsSep ", " missing}. Add to these lists instead of replacing them with mkForce.";
               }
               {
+                when = !root && numericUid != null;
+                message = "${s} sets the numeric User ${toString account}, so the login-user, privileged-group and shared-account checks cannot match it to an account. Use a named account from users.users, or DynamicUser = true.";
+              }
+              {
                 when = !root && audit.loginUser config.users.users service;
                 message = "${s} runs as login user ${toString account}, whose user manager (/run/user, systemd-run --user) runs commands outside the namespace. Use DynamicUser = true or a dedicated system user.";
               }
               {
                 # PrivatePIDs hides the other units' processes; shared files
                 # remain, as with any shared user (documented).
-                when = !root && sharedWith != [ ] && !audit.boolean (serviceConfig.PrivatePIDs or false);
+                when = !root && sharedWith != [ ] && !privatePIDs;
                 message = "${s} shares the account ${toString account} with units outside the namespace (${concatStringsSep ", " sharedWith}) and runs with PrivatePIDs off, so it can reach their processes, which use another network. Leave PrivatePIDs on, or give the confined service its own user.";
+              }
+              {
+                # Without its own PID namespace the service sees the host's
+                # /proc; only hidepid keeps other users' entries out of it.
+                when =
+                  !privatePIDs
+                  && !lib.elem protectProc [
+                    "invisible"
+                    "ptraceable"
+                    "noaccess"
+                  ];
+                message = "${s} runs with PrivatePIDs off and ProtectProc = \"${protectProc}\", so it can read other users' processes in /proc, including /proc/<pid>/net with the host's addresses and connections. Set ProtectProc = \"invisible\", or leave PrivatePIDs on.";
               }
               {
                 when = toString (serviceConfig.PAMName or "") != "";
@@ -361,7 +381,7 @@ let
               {
                 when = hostSockets != [ ];
                 flag = "allowHostSockets";
-                message = "${s} reaches host sockets outside namespace ${toString name}: ${concatStringsSep ", " hostSockets}. Confine activation sockets to the same namespace, keep OpenFile= and Standard*=file: targets under /var/log or /var/lib, and do not bind paths the sandbox masks.";
+                message = "${s} reaches host sockets outside namespace ${toString name}: ${concatStringsSep ", " hostSockets}. Confine activation sockets to the same namespace, keep OpenFile= and Standard*=file: targets under /var/log or /var/lib, do not bind paths the sandbox masks, write these paths without quotes, escapes or specifiers, and do not set RootDirectory or RootImage.";
               }
             ]
           );

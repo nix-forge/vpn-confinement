@@ -54,13 +54,18 @@ warning before switching.
   `docker`, `podman`, `libvirtd`, `lxd`, `incus-admin` or `kvm`;
   `PermissionsStartOnly` (`balanced` now warns too); and [host
   sockets](../security-exceptions/#host-sockets), which now include `OpenFile=`,
-  file-backed standard streams and bind mounts of masked host paths.
+  file-backed standard streams, bind mounts of masked host paths, paths with
+  quotes, escapes or specifiers, and `RootDirectory` or `RootImage`.
+- Under `highAssurance` and `enforced`, these also fail evaluation and
+  `balanced` warns: a numeric `User`, which the account checks cannot verify;
+  and `ProtectProc` other than `invisible`, `ptraceable` or `noaccess` while
+  `PrivatePIDs` is off.
 - A namespace cannot be named `init`.
 - The `wireguard.peer` shorthand cannot be combined with `privateKeyFile`,
   `ips` or `peers` set directly on the same `networking.wireguard.interfaces`
   entry.
-- IPv6 values in `wireguard.addresses` or `dns.servers` fail while
-  `ipv6.mode = "disable"`.
+- IPv6 values in `wireguard.addresses`, `dns.servers`, `egress.allowedCidrs`
+  or a peer's `allowedIPs` fail while `ipv6.mode = "disable"`.
 - Two namespaces cannot share a WireGuard interface name; set a distinct
   `wireguard.interface` on each.
 - `privateKeyFile` and `presharedKeyFile` must be quoted absolute paths;
@@ -76,12 +81,15 @@ warning before switching.
   the system bus and nscd unless `dns.allowHostResolverIPC` is set, are
   inaccessible. A service that used one of them fails at the point of use.
 - Confined services run with `PrivatePIDs` unless they have a dynamic user
-  whose name no static account or other unit uses. A main process that ignores `SIGTERM` as PID 1 now
-  stops only after `TimeoutStopSec`; set `PrivatePIDs = false` for it, which
+  whose name no static account or other unit uses, or are
+  `Type = "forking"`. A main process that ignores `SIGTERM` as PID 1 now stops
+  only after `TimeoutStopSec`; set `PrivatePIDs = false` for it, which
   evaluation then flags if another unit shares the account.
 - `PAMName` on a confined service is flagged like a login user.
 - `connectToHost.tcp` ports 53 and 853 fail evaluation unless
   `dns.allowHostResolverIPC` is set.
+- `dns.allowHostResolverIPC` unmasks the whole system bus, not only name
+  resolution: NetworkManager, systemd-networkd and Avahi become reachable.
 - `networking.wireguard.useNetworkd = true` fails evaluation while a namespace
   is enabled; the module needs the scripted WireGuard backend.
 - Confined services (not sockets) start after `wireguard-<interface>.target`,
