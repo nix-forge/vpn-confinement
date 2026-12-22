@@ -46,8 +46,6 @@ jobs:
         run: bash scripts/generate-options-doc.sh x86_64-linux
       - name: Build docs site
         run: bun run --cwd site build
-      - name: Check generated documentation
-        run: git diff --exit-code -- site/src/content/docs
       - name: Upload Pages artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1

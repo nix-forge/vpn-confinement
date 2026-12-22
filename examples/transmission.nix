@@ -1,32 +1,24 @@
-# Import after inputs.vpn-confinement.nixosModules.default.
+# Import together with inputs.vpn-confinement.nixosModules.default.
 # Replace the address, endpoint, public key and DNS with your provider's values.
 { config, ... }:
 let
-  ns = config.services.vpnConfinement.namespaces.downloads;
+  link = config.services.vpnConfinement.namespaces.downloads.derived.hostLink;
 in
 {
-  services.vpnConfinement = {
-    enable = true;
-    namespaces.downloads = {
-      enable = true;
-      wireguard.interface = "wg-downloads";
-      dns.servers = [ "10.64.0.1" ];
-      # The Web UI is reachable from the host at the derived veth address.
-      publishToHost.tcp = [ 9091 ];
-    };
-  };
-
-  networking.wireguard.interfaces.wg-downloads = {
-    privateKeyFile = "/var/lib/vpn-confinement/secrets/vpn-downloads.key";
-    ips = [ "10.0.0.2/32" ];
-    peers = [
-      {
+  services.vpnConfinement.namespaces.downloads = {
+    dns.servers = [ "10.64.0.1" ];
+    wireguard = {
+      interface = "wg-downloads";
+      privateKeyFile = "/var/lib/vpn-confinement/secrets/vpn-downloads.key";
+      addresses = [ "10.0.0.2/32" ];
+      peer = {
         # Documentation placeholder, not a usable provider configuration.
         publicKey = "82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4=";
         endpoint = "192.0.2.1:51820";
-        allowedIPs = [ "0.0.0.0/0" ];
-      }
-    ];
+      };
+    };
+    # The Web UI is reachable from the host at the derived veth address.
+    publishToHost.tcp = [ 9091 ];
   };
 
   services.transmission = {
@@ -39,10 +31,10 @@ in
       download-dir = "/var/lib/transmission/Downloads";
       incomplete-dir = "/var/lib/transmission/.incomplete";
       incomplete-dir-enabled = true;
-      rpc-bind-address = ns.derived.hostLink.nsAddressIPv4;
+      rpc-bind-address = link.nsAddressIPv4;
       rpc-authentication-required = true;
       rpc-whitelist-enabled = true;
-      rpc-whitelist = ns.derived.hostLink.hostAddressIPv4;
+      rpc-whitelist = link.hostAddressIPv4;
       rpc-host-whitelist-enabled = true;
       rpc-host-whitelist = "localhost,127.0.0.1";
       port-forwarding-enabled = false;
@@ -52,8 +44,9 @@ in
   };
   systemd.services.transmission.vpn = {
     enable = true;
-    namespace = "downloads";
     hardeningProfile = "strict";
+    # nixpkgs runs a root (+) ExecStartPre that prepares the state directory.
+    allowPrivilegedCommands = true;
   };
 
   # Install the two root-owned 0600 files here before the first activation.
@@ -74,7 +67,7 @@ in
         }
       ];
       locations."/" = {
-        proxyPass = "http://${ns.derived.hostLink.nsAddressIPv4}:9091";
+        proxyPass = "http://${link.nsAddressIPv4}:9091";
         extraConfig = "proxy_set_header Host localhost;";
       };
     };

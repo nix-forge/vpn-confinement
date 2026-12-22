@@ -6,88 +6,52 @@ description: Fail-closed WireGuard confinement for selected NixOS services
 import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 
 `vpn-confinement` provides fail-closed WireGuard confinement for selected NixOS
-systemd services. It is designed for deployments where some workloads should use
-the tunnel while the host and other services stay on normal networking.
-
-## When to use it
-
-Use `vpn-confinement` when you want to:
-
-- confine only the services that should use VPN egress
-- keep host networking unchanged for non-confined workloads
-- apply DNS and firewall policy at the namespace boundary
-- stop dependent services when their managed WireGuard unit stops
-
-## Security characteristics
+systemd services. Confined services reach the Internet only through their
+namespace's tunnel, with namespace-local DNS and a default-drop firewall, while
+the host and other services keep their normal networking.
 
 - The trust boundary is the namespace, not the individual service.
-- Confinement uses namespace-local nftables policy and generated resolver files.
-- In the common path, set `vpn.namespace` explicitly on each confined service or
-  socket.
-- `dns.mode = "strict"` is intended to reduce classic resolver leak paths, not
-  to guarantee that all DNS exfiltration techniques are impossible.
-- `securityProfile = "balanced"` is the normal secure mode.
-- `securityProfile = "highAssurance"` is the strict preset for
-  destination-constrained egress and stronger assertions.
+- Confined services run as non-root users with a hardened systemd sandbox.
+- There is no fallback to host networking during an outage or restart.
+- It prevents direct leaks; it does not provide anonymity. See the
+  [threat model](./threat-model/).
 
 ## Typical setup
 
-1. Import the module and enable `services.vpnConfinement`.
-2. Define one namespace per trust domain with a WireGuard interface and DNS
-   policy.
-3. Opt specific services or sockets into a namespace with `vpn.namespace`.
-
-Use the [`Generated Options`](./reference/options-generated/) reference for
-exact option names, defaults, and configuration details.
-
-## Common path first
-
-If you are deploying this for the first time, start here:
-
-- [`Transmission setup`](./guides/transmission/)
-- [`Diagnostics`](./guides/diagnostics/)
-- [`Common Deployments`](./guides/common-deployments/)
-- [`Reverse Proxy`](./guides/reverse-proxy/)
-- [`Security Profile Decision Matrix`](./guides/security-profile-decision-matrix/)
-
-Use advanced options only when you have a clear compatibility requirement:
-
-- [`Advanced Tuning`](./guides/advanced-tuning/)
-- [`Security Exceptions`](./guides/security-exceptions/)
-
-Advanced-only examples:
-
-- `wireguard.socketNamespace`
-- raw `hostLink.*` tuning
-- hostname endpoints
-
-## Read next
+1. Import `nixosModules.default`.
+2. Declare a namespace from your provider's WireGuard file.
+3. Set `vpn.enable = true` on each service or socket to confine.
 
 <CardGrid>
   <LinkCard
-    title="Architecture"
-    href="./architecture/"
-    description="Implementation model, namespace lifecycle, and enforcement boundaries."
+    title="Set up a namespace"
+    href="./guides/common-deployments/"
+    description="Provider file mapping, keys, published ports and reverse proxies."
   />
   <LinkCard
-    title="Threat Model"
-    href="./threat-model/"
-    description="Guarantees, non-goals, weaker modes, and current caveats."
+    title="Transmission recipe"
+    href="./guides/transmission/"
+    description="A complete example with persistent secrets and a local Web UI."
+  />
+  <LinkCard
+    title="Troubleshooting"
+    href="./guides/troubleshooting/"
+    description="Common symptoms, causes and fixes."
+  />
+  <LinkCard
+    title="Upgrading"
+    href="./guides/upgrading/"
+    description="Changed defaults, renamed options and new checks."
+  />
+  <LinkCard
+    title="Architecture"
+    href="./architecture/"
+    description="Namespace lifecycle, sandbox and enforcement boundaries."
   />
   <LinkCard
     title="Generated Options"
     href="./reference/options-generated/"
-    description="Full generated reference for the module's Nix options and defaults."
-  />
-  <LinkCard
-    title="Common Deployments"
-    href="./guides/common-deployments/"
-    description="Recommended defaults and common setup patterns."
-  />
-  <LinkCard
-    title="Reverse Proxy"
-    href="./guides/reverse-proxy/"
-    description="Host reverse proxy to namespace service patterns."
+    description="Every option with its type and default."
   />
 </CardGrid>
 

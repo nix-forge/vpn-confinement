@@ -34,90 +34,87 @@
 
 Fail-closed WireGuard confinement for selected NixOS systemd services.
 
-Give each service group a network namespace with WireGuard, default-drop
-nftables, and its own DNS policy. Other host services keep their normal routes.
-The project targets NixOS unstable and the `networking.wireguard.interfaces`
-backend.
+Each namespace gets its own WireGuard interface, default-drop nftables policy and
+DNS configuration. Confined services can reach the Internet only through the
+tunnel; other host services keep their normal routes. The project targets NixOS
+unstable and the scripted `networking.wireguard.interfaces` backend
+(`networking.wireguard.useNetworkd = false`).
 
-## Start here
+## Quick start
 
-Follow the [complete Transmission recipe](https://nix-forge.github.io/vpn-confinement/guides/transmission/)
-for a working application with persistent downloads, persistent secrets, and an
-authenticated local Web UI. The actual configuration is in
-[`examples/transmission.nix`](examples/transmission.nix) and is covered by a VM test.
-
-For an existing service, add the flake input:
+Add the flake input and import `inputs.vpn-confinement.nixosModules.default`:
 
 ```nix
 inputs.vpn-confinement.url = "github:nix-forge/vpn-confinement";
 inputs.vpn-confinement.inputs.nixpkgs.follows = "nixpkgs";
 ```
 
-Import `inputs.vpn-confinement.nixosModules.default`, configure the namespace and
-WireGuard interface using your provider's values, and select the service:
+Declare a namespace from your provider's WireGuard file and select a service:
 
 ```nix
-systemd.services.your-service.vpn = {
-  enable = true;
-  namespace = "downloads";
+services.vpnConfinement.namespaces.vpn = {
+  dns.servers = [ "10.64.0.1" ];
+  wireguard = {
+    privateKeyFile = "/var/lib/vpn-confinement/secrets/vpn.key"; # a string, not a Nix path
+    addresses = [ "10.64.0.2/32" ];
+    peer = {
+      publicKey = "<provider public key>";
+      endpoint = "192.0.2.1:51820"; # an IP address, not a hostname
+    };
+  };
 };
+
+systemd.services.my-service.vpn.enable = true;
 ```
 
-A service or socket declaring `vpn.enable = true` requires the global module to
-be enabled. Contradictory settings fail evaluation instead of dropping confinement.
+Install the private key as a root-owned `0600` file at that path, and run
+confined services as a non-root user. The
+[setup guide](https://nix-forge.github.io/vpn-confinement/guides/common-deployments/)
+maps every provider-file line to an option and covers several namespaces,
+published ports, reverse proxies and access to host services. The
+[Transmission recipe](https://nix-forge.github.io/vpn-confinement/guides/transmission/)
+is a complete example; [`examples/transmission.nix`](examples/transmission.nix)
+is covered by a VM test.
 
-Inspect your deployment without sending external requests or exposing keys:
+Inspect a deployment without sending external requests or reading keys. It
+prints a verdict per namespace and a `fix:` line per problem, and exits `1` when
+it finds one:
 
 ```bash
 sudo vpn-confinement-doctor
-sudo vpn-confinement-doctor downloads --json
 ```
 
 ## Security and privacy
 
-Namespace routing and nftables prevent ordinary clearnet fallback. Strict DNS
-and IPv6 disable are defaults. Inline and store-backed WireGuard keys are rejected by default.
-Keep file-based secrets outside
-the world-readable Nix store.
-
-An ISP still sees the VPN connection and traffic patterns. This is protection
-against direct traffic leakage, not a promise of anonymity. Host sockets,
-privileged helpers, application tracking, and the VPN operator require separate
-consideration. Read the [threat model](site/src/content/docs/threat-model.md).
-
-A remote VPN outage can leave an application running with traffic stalled.
-Stopping a managed WireGuard unit stops dependent services; restarting it
-restarts previously active consumers. See the
-[architecture](site/src/content/docs/architecture.md) for exact lifecycle behavior.
-
-Use `balanced` for services such as torrents that need changing destinations.
-Service hardening can independently be set to `strict`. Use `highAssurance` for
-narrow destination allowlists and stronger assertions.
-
-`publishToHost.tcp` permits host ingress over a veth. It does not create a localhost
-listener, reverse proxy, or VPN-provider port forward. The Transmission example
-provides the local proxy explicitly.
+Namespace routing and nftables prevent clearnet fallback, including during a VPN
+outage or restart. Strict DNS, disabled IPv6, endpoint pinning, non-root
+services and rejection of keys in the Nix store are defaults. An ISP still sees
+the VPN connection and traffic patterns: this prevents direct traffic leaks, it
+does not provide anonymity. Read the
+[threat model](site/src/content/docs/threat-model.md),
+[choosing profiles](site/src/content/docs/guides/security-profile-decision-matrix.md)
+and the [security exceptions](site/src/content/docs/guides/security-exceptions.md).
 
 ## Documentation
 
-- [Setup and Transmission](site/src/content/docs/guides/transmission.md)
-- [Diagnostics](site/src/content/docs/guides/diagnostics.md)
-- [Common deployments](site/src/content/docs/guides/common-deployments.md)
-- [Generated options](site/src/content/docs/reference/options-generated.md)
-- [Performance measurements](site/src/content/docs/guides/performance.md)
 - [Documentation site](https://nix-forge.github.io/vpn-confinement/)
+- [Options reference](https://nix-forge.github.io/vpn-confinement/reference/options-generated/)
+- [Architecture](site/src/content/docs/architecture.md)
+- [Troubleshooting](site/src/content/docs/guides/troubleshooting.md)
+- [Upgrading](site/src/content/docs/guides/upgrading.md): changed defaults and renamed options
 
 ## Development
 
-- Format: `nix fmt`
-- Check: `nix flake check --show-trace --system x86_64-linux`
-- Regenerate options: `bash scripts/generate-options-doc.sh x86_64-linux`
-- Build docs: `bun install --cwd site --frozen-lockfile && bun run --cwd site build`
-- Run the optional local benchmark: `nix build .#vpn-benchmark`
+```bash
+nix fmt
+nix flake check --show-trace --system x86_64-linux
+nix build .#vpn-benchmark  # optional local benchmark
 
-Runtime VM checks run on x86_64 Linux. ARM checks currently evaluate configuration;
-they do not provide equivalent VM coverage. The benchmark's raw results are in
-`result/benchmark.json` and describe a synthetic local tunnel.
+# Docs: the options reference is generated, not committed.
+bash scripts/generate-options-doc.sh x86_64-linux
+bun install --cwd site --frozen-lockfile && bun run --cwd site build
+```
 
+VM checks run on x86_64 Linux; aarch64 checks evaluate configuration only.
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 Licensed under [MIT](LICENSE).

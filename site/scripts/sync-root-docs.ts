@@ -59,10 +59,6 @@ function withFrontmatter(content: string, frontmatter: Mapping["frontmatter"]) {
   return `${header}${content}`;
 }
 
-function rewriteDocContent(content: string) {
-  return content;
-}
-
 for (const mapping of mappings) {
   const sourcePath = join(repoRoot, mapping.from);
   const targetPath = join(repoRoot, mapping.to);
@@ -74,7 +70,7 @@ for (const mapping of mappings) {
   }
 
   const source = readFileSync(sourcePath, "utf8");
-  const normalized = rewriteDocContent(source.replace(/^#\s+.*\n/, ""));
+  const normalized = source.replace(/^#\s+.*\n/, "");
   writeFileSync(
     targetPath,
     withFrontmatter(normalized, mapping.frontmatter),
@@ -82,10 +78,11 @@ for (const mapping of mappings) {
   );
 }
 
-mkdirSync(join(siteRoot, "src/assets"), { recursive: true });
-cpSync(join(repoRoot, "logo.png"), join(siteRoot, "src/assets/logo.png"), {
-  force: true,
-});
+// logo.png at the repository root is the only committed copy of the logo.
+for (const target of ["src/assets/logo.png", "public/logo.png"]) {
+  mkdirSync(dirname(join(siteRoot, target)), { recursive: true });
+  cpSync(join(repoRoot, "logo.png"), join(siteRoot, target), { force: true });
+}
 
 const optionsDocPath = join(
   siteRoot,
@@ -93,6 +90,6 @@ const optionsDocPath = join(
 );
 if (!existsSync(optionsDocPath)) {
   throw new Error(
-    "Missing generated options reference: site/src/content/docs/reference/options-generated.md",
+    "Missing site/src/content/docs/reference/options-generated.md. Run: bash scripts/generate-options-doc.sh x86_64-linux",
   );
 }

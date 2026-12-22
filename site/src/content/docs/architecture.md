@@ -9,108 +9,157 @@ firewall policy. Use separate namespaces for mutually untrusted applications.
 ## Traffic path
 
 The module uses `networking.wireguard.interfaces`. NixOS creates the WireGuard
-interface in the host namespace and moves it into `/run/netns/<name>`. WireGuard
-retains its encrypted UDP socket in its birthplace namespace. A confined service
-creates ordinary network sockets inside the confinement namespace.
+interface in its socket birthplace namespace (the host by default) and moves it
+into `/run/netns/<name>`. The encrypted UDP socket stays in the birthplace. A
+confined service creates ordinary sockets inside the confinement namespace.
 
-With no host link, that namespace contains loopback and WireGuard. A host link
-adds a veth pair for explicitly permitted host ingress. Namespace nftables uses
-default-drop input, output, and forward chains. Internet traffic is accepted
-only through the WireGuard interface, subject to DNS and egress policy. Established
-connections remain bound to that interface even if a route changes. Host-link
-replies are limited to established TCP connections on published ports, directed
-to the host endpoint. Connection state alone does not authorize another interface.
+Without a host link, the namespace contains loopback and WireGuard. Namespace
+nftables uses default-drop input, output and forward chains. Internet traffic is
+accepted only through the WireGuard interface, subject to DNS and egress policy.
+Connection state is honoured only on that interface, so an established
+connection cannot move to another interface when a route changes.
 
-The renderer lives in `modules/vpn-confinement/firewall.nix`. It generates one
-transaction that destroys the previous project table and installs the new one.
-A rejected transaction leaves the previous rules intact. CIDR sets merge
-overlapping intervals. Inactive allowlist settings do not generate rules.
+## Host link
 
-`lib.nix` centralizes effective host ingress and address calculation. Option
-schema lives in `options.nix`, configuration checks in `assertions.nix`, lifecycle
-units in `lifecycle.nix`, and shared selection in `context.nix`. `policy.nix`
-provides the applied rules and root-only snapshots used by the doctor. Runtime
-diagnostics live in `diagnostics.nix` and `doctor.py`. Service/socket integration
-lives in the extension modules.
+`publishToHost.tcp` or `hostLink.enable` adds a veth pair. The pair is created
+with its namespace end already inside the namespace, after IPv6 is disabled
+there. Namespace input accepts only the host address on published TCP ports, and
+output carries only replies on those connections. The confined side cannot open
+connections to the host or the LAN; for a host TCP service it needs, use
+[`connectToHost`](#connections-to-the-host).
 
-## Service attachment and DNS
+A small nftables table in the host namespace drops forwarded traffic to and from
+the host end of the veth. Only processes on the host itself can reach published
+ports; containers, VMs or tailnet peers routed or NATed through the host cannot.
+The table is created by the namespace unit and removed when it stops.
 
-Services opt in using `systemd.services.<name>.vpn`. The module owns
-`NetworkNamespacePath` and rejects conflicting manual namespace settings.
-Opted-in services and sockets are rejected if the global module is disabled.
+Host-link subnets are deterministic `/30` blocks in `169.254.0.0/16`, skipping
+`169.254.0.0/24` and `169.254.255.0/24`. Interface names are derived from the
+namespace name. Effective addresses and names are exported read-only under
+`namespaces.<name>.derived.hostLink`. Host network managers are told to leave
+both veth ends unmanaged.
 
-Strict DNS bind-mounts generated resolver and NSS files into each service. It
-blocks access to common host resolver helpers unless explicitly opted out, and
-limits conventional DNS ports before general tunnel egress. Arbitrary encrypted
-DNS through permitted tunnel destinations is a resolver-policy limitation, not
-in itself plaintext DNS leakage to the ISP.
+## Connections to the host
 
-Service hardening drops capabilities by default and provides a strict preset.
-The module does not set `RestrictNetworkInterfaces`: systemd resolves those
-names in the manager's namespace, where the moved WireGuard interface is absent.
-That filter blocked real confined applications in VM tests. Namespace nftables
-is the network enforcement mechanism.
+For each `connectToHost.tcp` port, a socket unit listens on `127.0.0.1:<port>`
+inside the namespace and hands each connection to `systemd-socket-proxyd` in the
+host namespace, which connects to the host's `127.0.0.1:<port>`. Each proxy runs
+as its own dynamic user without capabilities, may reach only loopback addresses,
+and gets the confined services' host IPC masks. No route or firewall rule
+changes. What the host application does next is outside the module; see
+[Connections to the host](../guides/security-exceptions/#connections-to-the-host).
+
+## Service attachment
+
+Services and sockets opt in with `vpn.enable`. The module sets
+`NetworkNamespacePath`, binds the unit to the namespace and WireGuard units, and
+rejects conflicting manual namespace settings. A unit that sets
+`NetworkNamespacePath` to a managed namespace without `vpn.enable` gets an
+evaluation warning: it receives none of the module's checks, hardening or
+restart binding.
+
+Every confined service must run as a non-root user; see
+[Root and privileges](../guides/security-exceptions/#root-and-privileges).
+
+The baseline sandbox for every confined service:
+
+- drops all capabilities and sets `NoNewPrivileges`, `PrivateTmp` and read-only
+  system and home directories;
+- sets `ProtectProc = "invisible"`, hiding other users' processes, and
+  `PrivatePIDs` unless the service has a dynamic user whose name no static
+  account or other unit uses, by `User` or by the `DynamicUser` name derived
+  from a unit name. The service
+  then sees only its own processes, so host processes of the same user and their
+  `/proc/<pid>` views of host addresses and filesystems are out of reach. Its
+  main process becomes PID 1 and must handle `SIGTERM`, or stopping waits for
+  `TimeoutStopSec`; set `PrivatePIDs = false` otherwise. `Type = "forking"`
+  services are skipped;
+- replaces `/run/systemd` with an empty read-only directory and binds back only
+  the journal and notify sockets, the `DynamicUser` user database, the
+  `sd_booted()` marker and the namespace's resolver files, so the service cannot
+  ask the service manager or another systemd daemon to act for it;
+- makes known host daemon sockets inaccessible: user session buses and
+  managers under `/run/user`, the Nix daemon, container engines (Docker, Podman,
+  containerd, libvirt, Incus), Avahi, Tailscale, NetworkManager, dhcpcd and,
+  unless `dns.allowHostResolverIPC` is set, the system bus and nscd;
+- adds `AF_UNIX`, `AF_INET` and, when IPv6 is tunnelled, `AF_INET6` to
+  `RestrictAddressFamilies`. Families the service module lists itself are merged
+  in, and the result is
+  [checked](../guides/security-exceptions/#address-families).
+
+Other host Unix sockets remain reachable through the filesystem; see the
+[threat model](../threat-model/#host-ipc). The remaining baseline settings use a
+priority below `mkDefault`, so a service module's own values win.
+`vpn.hardeningProfile = "strict"` adds kernel, device, namespace and system-call
+restrictions.
+
+The module does not set `RestrictNetworkInterfaces`: systemd resolves those names
+in the manager's namespace, where the moved WireGuard interface is absent.
+Namespace nftables is the network enforcement mechanism.
+
+## DNS
+
+In both DNS modes each service gets a generated `/etc/resolv.conf` and
+`/etc/nsswitch.conf`, and nscd, systemd-resolved IPC and the system bus are
+inaccessible. Name resolution therefore uses the namespace's configured servers
+through the tunnel.
+
+`dns.mode = "strict"` (default) allows DNS only to `dns.servers` on port 53 and
+drops other DNS ports (53, 853, 5353, 5355) on the tunnel. For `compat` and
+`allowHostResolverIPC`, see [Security exceptions](../guides/security-exceptions/#dns).
+Encrypted DNS to an allowed tunnel destination is a resolver-choice limitation,
+not plaintext DNS leakage to the ISP.
 
 ## Lifecycle
 
-The namespace preparation unit installs the firewall before bringing up host links
-and must finish before WireGuard starts. Confined
-services and sockets use `BindsTo` and `After` for both dependencies. Stopping a
-managed dependency stops its consumers. `PartOf` propagates a managed WireGuard
-restart to previously active consumers.
+`vpn-confinement-netns@<name>.service` prepares the namespace. It deletes any
+existing namespace of the same name, creates a fresh one, loads the nftables
+policy in one transaction, and only then adds the host link. If any step fails,
+the namespace is deleted and the unit fails. WireGuard starts after it; confined
+services and sockets use `After` and `BindsTo` on both units, so stopping or
+restarting either one stops or restarts them too. Services also start after
+`wireguard-<interface>.target`, so peers and routes are in place. Unit names are
+stable and safe to order against.
 
-The upstream WireGuard target normally starts at boot. Namespace creation is
-therefore not guaranteed to be on-demand. Stopping an application alone does not
-necessarily stop WireGuard or remove its namespace.
+A configuration change that alters the policy restarts the namespace unit. That
+stops WireGuard and every confined unit, deletes the namespace, and builds a new
+one with the new policy and empty connection tracking before they restart. Rules
+are never edited in place on a live namespace.
 
-A remote outage is different from a stopped unit. WireGuard can remain active
-while its peer is unreachable; applications can remain running with traffic
-stalled. Deleting an interface or removing a namespace name outside systemd is
-also different. An existing process may retain the namespace inode. The module
-leaves its firewall intact until the namespace itself is destroyed.
+A remote outage differs from a stopped unit. WireGuard can stay active while its
+peer is unreachable; applications keep running with traffic stalled, never
+falling back to host networking. Deleting the namespace name outside systemd
+also differs: a running process keeps the namespace and its firewall.
 
-Socket units use explicit shutdown ordering instead of their usual early
-`sockets.target` ordering, avoiding a cycle while waiting for namespace services.
-A separate stop followed by a start does not automatically revive every stopped
-application. Start the application explicitly in that case.
+Socket units use explicit shutdown ordering instead of the usual early
+`sockets.target` ordering, avoiding a cycle while waiting for the namespace. A
+separate stop followed by a start does not revive every stopped application.
 
-## Host communication
+## Endpoints and pinning
 
-`publishToHost.tcp` enables a veth pair and permits those ports from its host
-endpoint. It does not bind localhost, configure NAT, create a reverse proxy, or
-request VPN-provider forwarding. Derived addresses are exported under
-`namespaces.<name>.derived.hostLink`.
+Endpoint pinning is on by default unless `wireguard.allowHostnameEndpoints` is
+set, and needs a literal IP endpoint on every peer. It restricts the marked,
+encrypted WireGuard UDP traffic in the birthplace namespace to the configured
+endpoints. Pinning does not hide the endpoint or traffic patterns and is no
+defense against host root.
 
-Host network managers are told to leave the module's veths unmanaged. Their
-addresses and routes belong to the confinement module.
+The pinning table and the host-link forward table live in the host ruleset and
+are loaded after `nftables.service`. A host firewall restart leaves them and the
+confined services alone, but a full ruleset flush removes them, so evaluation
+warns when `networking.nftables.flushRuleset` is enabled alongside either one
+and the doctor reports a missing table.
 
-A socket opted into confinement binds inside the namespace. A socket deliberately
-left on the host can pass a host-network file descriptor into a confined service.
-That is an explicit networking exception. Prefer the complete
-[Transmission reverse-proxy recipe](../guides/transmission/) for a first setup.
+Hostname endpoints are resolved by the host resolver, outside the tunnel; see
+[Security exceptions](../guides/security-exceptions/#endpoints). With a
+`wireguard.socketNamespace` that is another managed namespace, WireGuard is
+ordered after and bound to that namespace's unit.
 
-## Endpoint pinning
+## Module layout
 
-Optional endpoint pinning restricts marked, encrypted WireGuard UDP traffic to
-literal configured endpoint tuples. Each namespace has a table name derived from
-a full hash of its name. Different punctuation does not produce shared tables.
-
-For a custom socket birthplace, systemd enters that namespace before launching
-the pinning helper. The nftables process retains only `CAP_NET_ADMIN`. An external
-birthplace must exist before the helper starts; managed birthplace namespaces
-receive dependency wiring automatically.
-
-Endpoint pinning is not a defense against host root, and it does not hide the VPN
-endpoint or traffic patterns. Hostname endpoints require explicit opt-in and
-refresh, and cannot be combined with endpoint pinning.
-
-## Validation
-
-The checks include real non-root service traffic, outage and recovery, host-link
-packet capture with a positive control, IPv6 disable and tunneled transfer,
-namespace socket activation, colliding names, custom birthplace lifecycle,
-invalid firewall replacement, and the Transmission example. The VM suite runs on
-x86_64 Linux. ARM checks currently evaluate configuration only.
-
-Use [Diagnostics](../guides/diagnostics/) to inspect a deployment and
-[Performance](../guides/performance/) for the optional local benchmark.
+Under `modules/vpn-confinement/`: `options.nix` declares options and `derived.*`
+values, `types.nix` holds option types, `lib.nix` pure address and rendering
+helpers, `namespace.nix` the namespace, pinning and WireGuard units,
+`nftables.nix` the rendered policy, `units.nix` the service and socket
+integration, `service-audit.nix` command, capability and socket analysis,
+`assertions.nix` cross-option checks, and `doctor.nix` with `doctor.py` the
+diagnostic command. The test layout is described in `CONTRIBUTING.md`.

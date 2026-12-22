@@ -1,688 +1,589 @@
-{ lib, config, ... }:
+# Cross-option checks. Format checks live in the option types (types.nix).
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
 let
   inherit (lib)
     all
-    attrByPath
-    hasSuffix
-    mkIf
-    mkMerge
-    splitString
-    unique
+    any
+    concatMap
+    concatStringsSep
+    filterAttrs
+    mapAttrsToList
+    optional
+    optionals
     ;
-  inherit (import ./context.nix { inherit config lib; })
-    cfg
-    vpnLib
-    enabledNamespaces
-    enabledNamespaceNames
-    namespaceNames
-    vpnEnabledServiceNames
-    vpnEnabledSocketNames
-    nsFor
-    nsForSocket
-    socketTargetUnit
-    serviceNameFromUnit
-    namespacePath
-    hostLinkEnabled
-    effectiveHostLink
-    endpointPinningMarks
-    activeHostLinks
-    managedInterfaceNames
-    hostLinkSubnets
-    ;
-  wireguardPeerRefreshSeconds =
-    wgConfig: peer:
-    let
-      peerRefresh = peer.dynamicEndpointRefreshSeconds or null;
-    in
-    if peerRefresh != null then peerRefresh else wgConfig.dynamicEndpointRefreshSeconds or 0;
-
-  wireguardPeerHasHostnameEndpoint =
+  cfg = config.services.vpnConfinement;
+  vpnLib = import ./lib.nix { inherit lib; };
+  audit = import ./service-audit.nix { inherit lib; };
+  services = config.systemd.services;
+  sockets = config.systemd.sockets;
+  wireguardInterfaces = config.networking.wireguard.interfaces;
+  namespaces = filterAttrs (_: ns: ns.enable) cfg.namespaces;
+  confined = filterAttrs (_: unit: unit.vpn.enable);
+  path = name: "/run/netns/${name}";
+  check = assertion: message: { inherit assertion message; };
+  hostnameEndpoint =
     peer:
     let
       endpoint = peer.endpoint or null;
     in
-    endpoint != null && vpnLib.endpointIsHostname endpoint;
+    endpoint != null && (vpnLib.parseEndpoint endpoint).family or null == "dns";
+  duplicates =
+    values: lib.unique (builtins.filter (value: lib.count (other: other == value) values > 1) values);
+  unique =
+    what: values:
+    check (duplicates values == [ ])
+      "${what} must be unique across enabled namespaces; duplicated: ${concatStringsSep ", " (map toString (duplicates values))}.";
+  # Namespaces by WireGuard interface. A shared interface gets one message;
+  # the checks that would only repeat it are skipped.
+  interfaceUsers = lib.groupBy (name: namespaces.${name}.wireguard.interface) (
+    lib.attrNames namespaces
+  );
+  shared = filterAttrs (_: users: lib.length users > 1) interfaceUsers;
 
-  wireguardHostnameEndpointsHaveRefresh =
-    wgConfig:
-    builtins.all (
-      peer: !(wireguardPeerHasHostnameEndpoint peer) || wireguardPeerRefreshSeconds wgConfig peer > 0
-    ) (wgConfig.peers or [ ]);
-
-  wireguardHasHostnameEndpoints =
-    wgConfig: builtins.any wireguardPeerHasHostnameEndpoint (wgConfig.peers or [ ]);
-
-  joinsNamespaceUnset = value: value == null || value == "" || value == [ ];
-
-  namespaceAssertions = builtins.concatMap (
-    nsName:
+  # Each namespace and each confined service yields { assertions; warnings; }.
+  namespaceFindings =
+    name: ns:
     let
-      ns = enabledNamespaces.${nsName};
+      p = "services.vpnConfinement.namespaces.${name}";
       wg = ns.wireguard.interface;
-      dnsSplit = vpnLib.splitDns ns.dns.servers;
-      cidrSplit = vpnLib.splitCidrs ns.egress.allowedCidrs;
-      withHostLink = hostLinkEnabled nsName ns;
+      w = "networking.wireguard.interfaces.${wg}";
+      wgConfig = wireguardInterfaces.${wg};
+      peers = wgConfig.peers or [ ];
       highAssurance = ns.securityProfile == "highAssurance";
-      wgConfig = config.networking.wireguard.interfaces.${wg} or { };
-      keyPaths = lib.filter (path: path != null) (
-        [ (wgConfig.privateKeyFile or null) ]
-        ++ map (peer: peer.presharedKeyFile or null) (wgConfig.peers or [ ])
+      allowHostnames = ns.wireguard.allowHostnameEndpoints;
+      endpoints = builtins.filter (endpoint: endpoint != null) (map (peer: peer.endpoint or null) peers);
+      parsed = map vpnLib.parseEndpoint endpoints;
+      hostnames = map (peer: peer.endpoint) (builtins.filter hostnameEndpoint peers);
+      # Hostnames without the opt-in get one message; the pinning and refresh
+      # checks would only repeat it.
+      rejectedHostnames = hostnames != [ ] && !allowHostnames;
+      refreshes =
+        peer:
+        (
+          if peer.dynamicEndpointRefreshSeconds or null != null then
+            peer.dynamicEndpointRefreshSeconds
+          else
+            wgConfig.dynamicEndpointRefreshSeconds or 0
+        ) > 0;
+      inlineSecrets =
+        (wgConfig.privateKey or null) != null || any (peer: (peer.presharedKey or null) != null) peers;
+      keyPaths = builtins.filter (key: key != null) (
+        [ (wgConfig.privateKeyFile or null) ] ++ map (peer: peer.presharedKeyFile or null) peers
       );
-      endpointPinningMark =
-        if ns.wireguard.endpointPinning.fwMark != null then
-          ns.wireguard.endpointPinning.fwMark
-        else
-          vpnLib.deriveWireguardFwMark wg;
+      # Only an interface of this namespace alone, with peers and a key, makes
+      # the WireGuard checks meaningful. Otherwise one message replaces their
+      # cascade.
+      usable =
+        !(shared ? ${wg})
+        && peers != [ ]
+        && ((wgConfig.privateKeyFile or null) != null || (wgConfig.privateKey or null) != null);
+      routes = (wgConfig.ips or [ ]) ++ concatMap (peer: peer.allowedIPs or [ ]) peers;
+      ipv6Addresses = (vpnLib.splitFamilies (wgConfig.ips or [ ])).ipv6;
+      ipv6PeerRanges = (vpnLib.splitFamilies (concatMap (peer: peer.allowedIPs or [ ]) peers)).ipv6;
+      socketNamespace = ns.wireguard.socketNamespace;
+      hostResolverPorts = lib.intersectLists [ 53 853 ] ns.connectToHost.tcp;
+      connectClash = lib.unique (
+        lib.intersectLists ns.connectToHost.tcp (ns.publishToHost.tcp ++ ns.ingress.fromTunnel.tcp)
+      );
     in
-    [
-      {
-        assertion = ns.dns.servers != [ ];
-        message = "services.vpnConfinement.namespaces.${nsName}.dns.servers must be non-empty.";
-      }
-      {
-        assertion = !highAssurance || !ns.wireguard.allowInsecureKeyMaterial;
-        message = "services.vpnConfinement.namespaces.${nsName}.securityProfile = highAssurance rejects wireguard.allowInsecureKeyMaterial.";
-      }
-      {
-        assertion =
-          highAssurance
-          || ns.wireguard.allowInsecureKeyMaterial
-          || (
-            (wgConfig.privateKey or null) == null
-            && builtins.all (peer: (peer.presharedKey or null) == null) (wgConfig.peers or [ ])
-          );
-        message = "services.vpnConfinement.namespaces.${nsName} rejects inline WireGuard secrets. Use file-based secrets or explicitly set wireguard.allowInsecureKeyMaterial = true in balanced mode.";
-      }
-      {
-        assertion =
-          ns.wireguard.allowInsecureKeyMaterial
-          || builtins.all (
-            path: !(lib.hasPrefix builtins.storeDir (toString path)) && !(builtins.hasContext (toString path))
-          ) keyPaths;
-        message = "services.vpnConfinement.namespaces.${nsName} rejects Nix-store WireGuard key files. Use string paths to secrets outside the store.";
-      }
-      {
-        assertion = all vpnLib.isLiteralIp ns.dns.servers;
-        message = "services.vpnConfinement.namespaces.${nsName}.dns.servers must contain literal IP addresses only.";
-      }
-      {
-        assertion = !(ns.ipv6.mode == "disable" && dnsSplit.ipv6 != [ ]);
-        message = "services.vpnConfinement.namespaces.${nsName}.dns.servers cannot include IPv6 when ipv6.mode = \"disable\".";
-      }
-      {
-        assertion = all vpnLib.isSearchDomain ns.dns.search;
-        message = "services.vpnConfinement.namespaces.${nsName}.dns.search must contain domain-style search suffixes only (valid labels, no empty labels, no whitespace).";
-      }
-      {
-        assertion = vpnLib.isValidInterfaceName wg;
-        message = "services.vpnConfinement.namespaces.${nsName}.wireguard.interface must begin and end with an alphanumeric character, contain only [A-Za-z0-9_.-], and be at most 15 characters.";
-      }
-      {
-        assertion = builtins.all vpnLib.isLiteralCidr ns.egress.allowedCidrs;
-        message = "services.vpnConfinement.namespaces.${nsName}.egress.allowedCidrs must contain literal IPv4/IPv6 CIDRs or IPs only.";
-      }
-      {
-        assertion =
-          ns.wireguard.socketNamespace == null
-          || ns.wireguard.socketNamespace == "init"
-          || vpnLib.isValidNamespaceName ns.wireguard.socketNamespace;
-        message = "services.vpnConfinement.namespaces.${nsName}.wireguard.socketNamespace must be null, \"init\", or a valid namespace name.";
-      }
-      {
-        assertion = ns.wireguard.socketNamespace != nsName;
-        message = "services.vpnConfinement.namespaces.${nsName}.wireguard.socketNamespace must not match the confinement namespace name; use null or \"init\" unless you intentionally need a different birthplace namespace for the WireGuard UDP socket.";
-      }
-      {
-        assertion = !highAssurance || ns.dns.mode == "strict";
-        message = "services.vpnConfinement.namespaces.${nsName}.securityProfile = \"highAssurance\" requires dns.mode = \"strict\".";
-      }
-      {
-        assertion = !highAssurance || !ns.dns.allowHostResolverIPC;
-        message = "services.vpnConfinement.namespaces.${nsName}.securityProfile = \"highAssurance\" rejects dns.allowHostResolverIPC = true because host resolver IPC weakens DNS containment.";
-      }
-      {
-        assertion = !highAssurance || ns.egress.mode == "allowList";
-        message = "services.vpnConfinement.namespaces.${nsName}.securityProfile = \"highAssurance\" requires egress.mode = \"allowList\".";
-      }
-      {
-        assertion = !highAssurance || ns.egress.allowedCidrs != [ ];
-        message = "services.vpnConfinement.namespaces.${nsName}.securityProfile = \"highAssurance\" requires egress.allowedCidrs to be non-empty so egress remains destination-constrained.";
-      }
-      {
-        assertion = !highAssurance || !ns.wireguard.allowHostnameEndpoints;
-        message = "services.vpnConfinement.namespaces.${nsName}.securityProfile = \"highAssurance\" rejects wireguard.allowHostnameEndpoints = true; use literal peer endpoint IPs instead.";
-      }
-      {
-        assertion =
-          !(builtins.hasAttr wg config.networking.wireguard.interfaces)
-          || !highAssurance
-          || (config.networking.wireguard.interfaces.${wg}.privateKey or null) == null;
-        message = "services.vpnConfinement.namespaces.${nsName}.securityProfile = \"highAssurance\" rejects networking.wireguard.interfaces.${wg}.privateKey because inline secrets land in the Nix store. Use privateKeyFile or generatePrivateKeyFile instead.";
-      }
-      {
-        assertion =
-          !(builtins.hasAttr wg config.networking.wireguard.interfaces)
-          || !highAssurance
-          || builtins.all (peer: (peer.presharedKey or null) == null) (
-            config.networking.wireguard.interfaces.${wg}.peers or [ ]
-          );
-        message = "services.vpnConfinement.namespaces.${nsName}.securityProfile = \"highAssurance\" rejects inline networking.wireguard.interfaces.${wg}.peers.*.presharedKey values because inline secrets land in the Nix store. Use presharedKeyFile instead.";
-      }
-      {
-        assertion = !(ns.ipv6.mode == "disable" && cidrSplit.ipv6 != [ ]);
-        message = "services.vpnConfinement.namespaces.${nsName}.egress.allowedCidrs cannot include IPv6 CIDRs when ipv6.mode = \"disable\".";
-      }
-      {
-        assertion = builtins.hasAttr wg config.networking.wireguard.interfaces;
-        message = "WireGuard interface ${wg} must exist under networking.wireguard.interfaces.";
-      }
-      {
-        assertion =
-          !(builtins.hasAttr wg config.networking.wireguard.interfaces)
-          || (config.networking.wireguard.interfaces.${wg}.interfaceNamespace or null) == nsName;
-        message = "services.vpnConfinement owns networking.wireguard.interfaces.${wg}.interfaceNamespace; set it to ${nsName} (or leave unset).";
-      }
-      {
-        assertion =
-          !(builtins.hasAttr wg config.networking.wireguard.interfaces)
-          || (
-            let
-              expectedSocketNamespace = ns.wireguard.socketNamespace;
-              actualSocketNamespace = config.networking.wireguard.interfaces.${wg}.socketNamespace or null;
-            in
-            expectedSocketNamespace == actualSocketNamespace
-          );
-        message = "services.vpnConfinement owns networking.wireguard.interfaces.${wg}.socketNamespace; set it to services.vpnConfinement.namespaces.${nsName}.wireguard.socketNamespace (or leave unset).";
-      }
-      {
-        assertion =
-          !(builtins.hasAttr wg config.networking.wireguard.interfaces)
-          || (
-            let
-              wgConfig = config.networking.wireguard.interfaces.${wg};
-              endpoints = builtins.filter (endpoint: endpoint != null) (
-                map (peer: peer.endpoint or null) (wgConfig.peers or [ ])
-              );
-            in
-            all vpnLib.isSupportedEndpoint endpoints
-          );
-        message = "services.vpnConfinement.namespaces.${nsName} requires networking.wireguard.interfaces.${wg}.peers.*.endpoint to use a valid WireGuard endpoint syntax (IPv4:port, [IPv6]:port, or hostname:port).";
-      }
-      {
-        assertion =
-          !(builtins.hasAttr wg config.networking.wireguard.interfaces)
-          || (
-            let
-              wgConfig = config.networking.wireguard.interfaces.${wg};
-              endpoints = builtins.filter (endpoint: endpoint != null) (
-                map (peer: peer.endpoint or null) (wgConfig.peers or [ ])
-              );
-            in
-            ns.wireguard.allowHostnameEndpoints || all vpnLib.isLiteralEndpoint endpoints
-          );
-        message = "services.vpnConfinement.namespaces.${nsName} defaults to literal WireGuard peer endpoint IPs. Set wireguard.allowHostnameEndpoints = true to opt into hostname:port endpoints.";
-      }
-      {
-        assertion =
-          !(builtins.hasAttr wg config.networking.wireguard.interfaces)
-          || !ns.wireguard.allowHostnameEndpoints
-          || (
-            let
-              wgConfig = config.networking.wireguard.interfaces.${wg};
-            in
-            wireguardHostnameEndpointsHaveRefresh wgConfig
-          );
-        message = "services.vpnConfinement.namespaces.${nsName} allows hostname WireGuard endpoints only when effective dynamic endpoint refresh is enabled on networking.wireguard.interfaces.${wg} (interface-level or per-peer dynamicEndpointRefreshSeconds > 0).";
-      }
-      {
-        assertion =
-          !(builtins.hasAttr wg config.networking.wireguard.interfaces)
-          || !highAssurance
-          || (config.networking.wireguard.interfaces.${wg}.allowedIPsAsRoutes or true);
-        message = "services.vpnConfinement.namespaces.${nsName}.securityProfile = \"highAssurance\" requires networking.wireguard.interfaces.${wg}.allowedIPsAsRoutes = true so peer routes remain installed inside the namespace.";
-      }
-      {
-        assertion =
-          ns.ipv6.mode != "tunnel"
-          || (
-            let
-              wgConfig = config.networking.wireguard.interfaces.${wg};
-              peerAllowed = builtins.concatLists (map (peer: peer.allowedIPs or [ ]) (wgConfig.peers or [ ]));
-              allRoutes = (wgConfig.ips or [ ]) ++ peerAllowed;
-              literals = map (entry: builtins.head (splitString "/" entry)) allRoutes;
-            in
-            builtins.any vpnLib.isLiteralIpv6 literals
-          );
-        message = "services.vpnConfinement.namespaces.${nsName}.ipv6.mode = \"tunnel\" requires IPv6 routes on networking.wireguard.interfaces.${wg}.";
-      }
-      {
-        assertion = !withHostLink || vpnLib.isValidInterfaceName ns.hostLink.hostIf;
-        message = "services.vpnConfinement.namespaces.${nsName}.hostLink.hostIf must begin and end with an alphanumeric character, contain only [A-Za-z0-9_.-], and be at most 15 characters when host link is enabled.";
-      }
-      {
-        assertion = !withHostLink || vpnLib.isValidInterfaceName ns.hostLink.nsIf;
-        message = "services.vpnConfinement.namespaces.${nsName}.hostLink.nsIf must begin and end with an alphanumeric character, contain only [A-Za-z0-9_.-], and be at most 15 characters when host link is enabled.";
-      }
-      {
-        assertion = !withHostLink || vpnLib.isLiteralIpv4Slash30 effectiveHostLink.${nsName}.subnetIPv4;
-        message = "services.vpnConfinement.namespaces.${nsName}.hostLink.subnetIPv4 must be a valid IPv4 /30 network base when host link is enabled.";
-      }
-      {
-        assertion =
-          !(builtins.hasAttr wg config.networking.wireguard.interfaces)
-          || !ns.wireguard.endpointPinning.enable
-          || (
-            let
-              wgConfig = config.networking.wireguard.interfaces.${wg};
-              endpoints = builtins.filter (endpoint: endpoint != null) (
-                map (peer: peer.endpoint or null) (wgConfig.peers or [ ])
-              );
-            in
-            endpoints != [ ] && all vpnLib.isLiteralEndpoint endpoints
-          );
-        message = "services.vpnConfinement.namespaces.${nsName}.wireguard.endpointPinning.enable requires networking.wireguard.interfaces.${wg}.peers.*.endpoint to be non-empty and literal IP endpoints only.";
-      }
-      {
-        assertion =
-          !ns.wireguard.endpointPinning.enable
-          || (
-            let
-              mark =
-                if ns.wireguard.endpointPinning.fwMark != null then
-                  ns.wireguard.endpointPinning.fwMark
-                else
-                  vpnLib.deriveWireguardFwMark wg;
-            in
-            mark >= 1 && mark <= 4294967295
-          );
-        message = "services.vpnConfinement.namespaces.${nsName}.wireguard.endpointPinning.fwMark must resolve to an integer in [1, 4294967295].";
-      }
-      {
-        assertion =
-          !ns.wireguard.endpointPinning.enable
-          || !(builtins.hasAttr wg config.networking.wireguard.interfaces)
-          || (config.networking.wireguard.interfaces.${wg}.fwMark or null) == toString endpointPinningMark;
-        message = "services.vpnConfinement.namespaces.${nsName}.wireguard.endpointPinning.enable requires networking.wireguard.interfaces.${wg}.fwMark to match its configured or derived endpoint-pinning mark; leave the WireGuard fwMark unset unless it matches.";
-      }
-      {
-        assertion = !withHostLink || ns.hostLink.hostIf != ns.hostLink.nsIf;
-        message = "services.vpnConfinement.namespaces.${nsName}.hostLink.hostIf and hostLink.nsIf must differ when host link is enabled.";
-      }
-      {
-        assertion = !withHostLink || ns.hostLink.hostIf != wg;
-        message = "services.vpnConfinement.namespaces.${nsName}.hostLink.hostIf must not match wireguard.interface when host link is enabled.";
-      }
-      {
-        assertion = !withHostLink || ns.hostLink.nsIf != wg;
-        message = "services.vpnConfinement.namespaces.${nsName}.hostLink.nsIf must not match wireguard.interface when host link is enabled.";
-      }
-    ]
-  ) enabledNamespaceNames;
+    {
+      assertions = [
+        (check (ns.dns.servers != [ ]) "${p}.dns.servers must be non-empty.")
+        (check (
+          ns.ipv6.mode == "tunnel" || (vpnLib.splitFamilies ns.dns.servers).ipv6 == [ ]
+        ) "${p}.dns.servers cannot include IPv6 when ipv6.mode = \"disable\".")
+        (check (
+          ns.ipv6.mode == "tunnel" || (vpnLib.splitFamilies ns.egress.allowedCidrs).ipv6 == [ ]
+        ) "${p}.egress.allowedCidrs cannot include IPv6 CIDRs when ipv6.mode = \"disable\".")
+        (check (socketNamespace != name)
+          "${p}.wireguard.socketNamespace must not be the confinement namespace itself; use null or \"init\"."
+        )
+        (check (
+          ns.wireguard.peer == null || (ns.wireguard.privateKeyFile != null && ns.wireguard.addresses != [ ])
+        ) "${p}.wireguard.peer requires wireguard.privateKeyFile and wireguard.addresses.")
+        (check
+          (
+            ns.wireguard.peer == null
+            || ns.wireguard.privateKeyFile == null
+            || shared ? ${wg}
+            || (
+              wgConfig.privateKeyFile == ns.wireguard.privateKeyFile
+              && wgConfig.ips == ns.wireguard.addresses
+              &&
+                map (peer: { inherit (peer) publicKey endpoint; }) peers
+                == [ { inherit (ns.wireguard.peer) publicKey endpoint; } ]
+            )
+          )
+          "${p}.wireguard.peer is ignored because ${w} also sets privateKeyFile, ips or peers. Use either the wireguard.peer shorthand or ${w}, not both."
+        )
+        (check (connectClash == [ ])
+          "${p}.connectToHost.tcp ports ${concatStringsSep ", " (map toString connectClash)} are also listeners in publishToHost.tcp or ingress.fromTunnel.tcp. A port in the namespace cannot both reach a host service and accept connections; use different ports."
+        )
+        (check (hostResolverPorts == [ ] || ns.dns.allowHostResolverIPC)
+          "${p}.connectToHost.tcp includes the resolver ports ${concatStringsSep ", " (map toString hostResolverPorts)}: a host resolver reached through them resolves names outside the tunnel and bypasses dns.mode = \"strict\". Remove them${
+            lib.optionalString (
+              !highAssurance
+            ) ", or set dns.allowHostResolverIPC = true to accept host name resolution"
+          }."
+        )
+        (check (shared ? ${wg} || usable)
+          "${p}.wireguard.interface = \"${wg}\", but ${w} has no peers or private key. Set ${p}.wireguard.{privateKeyFile, addresses, peer}, define ${w} (see examples/transmission.nix), or point wireguard.interface at the interface you defined."
+        )
+        (check (ns.hostLink.hostIf == null && ns.hostLink.nsIf == null)
+          "${p}.hostLink.hostIf and hostLink.nsIf were removed. The veth names are now derived from the namespace name (${vpnLib.hostLinkInterfaceName "host" name} and ${vpnLib.hostLinkInterfaceName "ns" name}); remove both settings and read derived.hostLink.hostInterface and derived.hostLink.nsInterface instead."
+        )
+      ]
+      ++ optionals highAssurance [
+        (check (
+          !ns.wireguard.allowInsecureKeyMaterial
+        ) "${p}.securityProfile = \"highAssurance\" rejects wireguard.allowInsecureKeyMaterial.")
+        (check (
+          ns.dns.mode == "strict"
+        ) "${p}.securityProfile = \"highAssurance\" requires dns.mode = \"strict\".")
+        (check (!ns.dns.allowHostResolverIPC)
+          "${p}.securityProfile = \"highAssurance\" rejects dns.allowHostResolverIPC = true because host resolver IPC resolves names outside the tunnel."
+        )
+        (check (
+          ns.egress.mode == "allowList"
+        ) "${p}.securityProfile = \"highAssurance\" requires egress.mode = \"allowList\".")
+        (check (ns.egress.allowedCidrs != [ ])
+          "${p}.securityProfile = \"highAssurance\" requires egress.allowedCidrs to be non-empty so egress remains destination-constrained."
+        )
+        (check (!allowHostnames)
+          "${p}.securityProfile = \"highAssurance\" rejects wireguard.allowHostnameEndpoints = true; use literal peer endpoint IPs instead."
+        )
+      ]
+      ++ optionals usable (
+        [
+          (check (!inlineSecrets || (ns.wireguard.allowInsecureKeyMaterial && !highAssurance)) (
+            "${p} rejects inline WireGuard secrets (${w}.privateKey or peers.*.presharedKey) because they land in the Nix store. Use privateKeyFile and presharedKeyFile"
+            + (if highAssurance then "." else ", or set wireguard.allowInsecureKeyMaterial = true.")
+          ))
+          (check (
+            ns.wireguard.allowInsecureKeyMaterial
+            || all (
+              key: !(lib.hasPrefix builtins.storeDir (toString key)) && !(builtins.hasContext (toString key))
+            ) keyPaths
+          ) "${p} rejects Nix-store WireGuard key files. Use string paths to secrets outside the store.")
+          (check (
+            (wgConfig.interfaceNamespace or null) == name
+          ) "services.vpnConfinement owns ${w}.interfaceNamespace; set it to ${name} (or leave unset).")
+          (check ((wgConfig.socketNamespace or null) == socketNamespace)
+            "services.vpnConfinement owns ${w}.socketNamespace; set ${p}.wireguard.socketNamespace instead (or leave it unset)."
+          )
+          (check (ipv6Addresses == [ ] || ns.ipv6.mode == "tunnel")
+            "${p}.ipv6.mode = \"disable\" rejects the IPv6 tunnel addresses ${concatStringsSep ", " ipv6Addresses} in ${w}.ips (wireguard.addresses). Remove them, or set ipv6.mode = \"tunnel\"."
+          )
+          (check (ipv6PeerRanges == [ ] || ns.ipv6.mode == "tunnel" || !(wgConfig.allowedIPsAsRoutes or true))
+            "${p}.ipv6.mode = \"disable\" rejects the IPv6 peer ranges ${concatStringsSep ", " (lib.unique ipv6PeerRanges)} in ${w}.peers.*.allowedIPs: the kernel refuses IPv6 routes in this namespace, so the peer unit would fail. Remove them (provider files often list ::/0), or set ipv6.mode = \"tunnel\"."
+          )
+          (check (all (endpoint: endpoint != null) parsed)
+            "${p} requires ${w}.peers.*.endpoint to use a valid WireGuard endpoint syntax (IPv4:port, [IPv6]:port, or hostname:port)."
+          )
+          (check (!rejectedHostnames) (
+            "${p}: ${w} has the hostname peer endpoint ${concatStringsSep ", " hostnames}. Use the endpoint's IP address instead; resolve it once, for example with `getent ahostsv4 ${
+              lib.head (lib.splitString ":" (lib.head (hostnames ++ [ "" ])))
+            }`."
+            +
+              lib.optionalString (!highAssurance)
+                " To keep the hostname, set ${p}.wireguard.allowHostnameEndpoints = true: the host resolver then sees the hostname, endpoint pinning turns off, and ${w} needs dynamicEndpointRefreshSeconds > 0 (the wireguard.peer shorthand sets it)."
+          ))
+          (check (!allowHostnames || all (peer: !hostnameEndpoint peer || refreshes peer) peers)
+            "${p} allows hostname WireGuard endpoints only when effective dynamic endpoint refresh is enabled on ${w} (interface-level or per-peer dynamicEndpointRefreshSeconds > 0)."
+          )
+          (check (!highAssurance || (wgConfig.allowedIPsAsRoutes or true))
+            "${p}.securityProfile = \"highAssurance\" requires ${w}.allowedIPsAsRoutes = true so peer routes remain installed inside the namespace."
+          )
+          (check (
+            ns.ipv6.mode != "tunnel" || any (route: vpnLib.isIpv6 (lib.head (lib.splitString "/" route))) routes
+          ) "${p}.ipv6.mode = \"tunnel\" requires IPv6 routes on ${w}.")
+        ]
+        ++ optionals (ns.wireguard.endpointPinning.enable && !rejectedHostnames) [
+          (check (endpoints != [ ] && all (endpoint: vpnLib.isLiteralEndpoint endpoint) endpoints)
+            "${p}.wireguard.endpointPinning.enable requires every peer in ${w} to have a literal IP endpoint. Give each peer an IP endpoint, or set endpointPinning.enable = false."
+          )
+          (check ((wgConfig.fwMark or null) == toString ns.wireguard.endpointPinning.fwMark)
+            "${p}.wireguard.endpointPinning.enable requires ${w}.fwMark to match wireguard.endpointPinning.fwMark (${toString ns.wireguard.endpointPinning.fwMark}); leave the WireGuard fwMark unset or set the pinning mark to it."
+          )
+        ]
+      );
 
-  serviceAssertions = builtins.concatMap (
-    serviceName:
+      warnings =
+        # The allow* opt-ins acknowledge their risk and add no warning.
+        optional (!highAssurance && !(wgConfig.allowedIPsAsRoutes or true))
+          "${p} uses ${w}.allowedIPsAsRoutes = false. vpn-confinement expects WireGuard allowedIPs routes to exist inside the namespace; disabling them is advanced and can break reachability or fail-closed assumptions."
+        ++
+          optional
+            (
+              ns.wireguard.endpointPinning.enable
+              && socketNamespace != null
+              && socketNamespace != "init"
+              && !(namespaces ? ${socketNamespace})
+            )
+            "${p}.wireguard.endpointPinning.enable targets socket namespace ${socketNamespace}, which is not managed by services.vpnConfinement. Ensure that namespace exists before wireguard-${wg}.service starts."
+        ++
+          optional
+            (
+              config.networking.nftables.enable
+              && config.networking.nftables.flushRuleset
+              && (ns.wireguard.endpointPinning.enable || ns.derived.hostLink.enable)
+            )
+            "${p}: networking.nftables.flushRuleset = true removes the module's host tables (endpoint pinning, host-link forward guard) whenever nftables.service reloads. Set networking.nftables.flushRuleset = false."
+        ++ optional (
+          ns.ingress.fromHost.tcp != null
+        ) "${p}.ingress.fromHost.tcp is renamed to publishToHost.tcp; move the ports there."
+        ++
+          optional (ns.egress.allowEssentialIcmp != null)
+            "${p}.egress.allowEssentialIcmp was removed and has no effect: ICMP errors for allowed connections are always accepted. Remove the setting.";
+    };
+
+  serviceFindings =
+    unitName: service:
     let
-      nsName = nsFor serviceName;
-      nsDisplay = if nsName == null then "<unset>" else nsName;
-      service = config.systemd.services.${serviceName};
-      ns = if nsName == null then null else attrByPath [ nsName ] null cfg.namespaces;
-      highAssurance = ns != null && ns.securityProfile == "highAssurance";
+      s = "systemd.services.${unitName}";
+      name = service.vpn.namespace;
+      ns = cfg.namespaces.${toString name} or null;
       enforced = ns != null && ns.servicePolicy == "enforced";
-      validateServices = highAssurance || enforced;
-      validateNonRoot = validateServices && (enforced || !service.vpn.allowRootInHighAssurance);
-      exceptionFlags = builtins.filter (flag: service.vpn.${flag}) [
-        "allowRootInHighAssurance"
-        "allowUnsafeCapabilities"
-        "allowPrivilegedCommands"
-        "allowHostSockets"
-      ];
+      highAssurance = ns != null && ns.securityProfile == "highAssurance";
+      validated = enforced || highAssurance;
       serviceConfig = service.serviceConfig or { };
       user = serviceConfig.User or null;
-      dynamicUser = serviceConfig.DynamicUser or false;
-      rootLike = user == null || user == "" || user == "root" || user == "0";
-      knownRootUser =
-        name:
-        builtins.any (account: account.name == name && (account.uid or null) == 0) (
-          lib.attrValues config.users.users
-        );
-      validatedRootLike =
-        rootLike
-        || user == 0
-        || (user != null && !(builtins.isString user || builtins.isInt user))
-        || (builtins.isString user && (builtins.match "0+" user != null || knownRootUser user));
-      # DynamicUser reuses a static account with the unit-derived name when
-      # User is absent. Check known literal account names without predicting
-      # systemd's hash fallback or arbitrary runtime NSS results.
-      implicitUser = builtins.head (lib.splitString "@" (lib.removeSuffix ".service" service.name));
-      implicitRoot =
-        builtins.match "[A-Za-z_][A-Za-z0-9_-]*" implicitUser != null
-        && (implicitUser == "root" || knownRootUser implicitUser);
-      dynamicNonRoot = dynamicUser == true && (user == null || user == "") && !implicitRoot;
+      root = audit.runsAsRoot config.users.users service;
+      exceptions = builtins.filter (flag: service.vpn.${flag}) audit.exceptionFlags;
+      allowed = flag: !enforced && service.vpn.${flag};
+      hint =
+        flag:
+        if enforced then
+          "servicePolicy = enforced does not permit vpn.${flag}."
+        else
+          "Set vpn.${flag} = true to acknowledge the risk.";
       boundingSet = serviceConfig.CapabilityBoundingSet or null;
-      boundingSetSpecified =
-        builtins.isString boundingSet
-        || (
-          builtins.isList boundingSet && boundingSet != [ ] && builtins.all builtins.isString boundingSet
-        );
       emptyReset = value: builtins.isString value && lib.strings.trim value == "";
       clearsBoundingSet =
         emptyReset boundingSet
-        || (builtins.isList boundingSet && boundingSet != [ ] && builtins.all emptyReset boundingSet);
-      expectedNamespacePath = if nsName == null then "/run/netns/<namespace>" else namespacePath nsName;
-    in
-    [
-      {
-        assertion =
-          !validateNonRoot
-          || !(
-            builtins.isString user && (lib.hasInfix "%" user || builtins.match "[^[:space:]]*" user == null)
-          );
-        message = "systemd.services.${serviceName} requires a literal User without systemd specifiers or whitespace for non-root validation. Set a dedicated non-root User or use DynamicUser without User.";
-      }
-      {
-        assertion = !enforced || exceptionFlags == [ ];
-        message = "systemd.services.${serviceName} has servicePolicy = enforced and rejects service exception flags: ${lib.concatStringsSep ", " exceptionFlags}. Remove these flags and satisfy the service checks.";
-      }
-      {
-        assertion =
-          !enforced
-          || (clearsBoundingSet && vpnLib.systemdWords (serviceConfig.AmbientCapabilities or [ ]) == [ ]);
-        message =
-          "systemd.services.${serviceName} has servicePolicy = enforced and requires empty CapabilityBoundingSet and AmbientCapabilities. Set CapabilityBoundingSet = "
-          + builtins.toJSON ""
-          + "; an empty list omits the clearing directive. Move privileged setup into a separate trusted unit.";
-      }
-      {
-        assertion =
-          !highAssurance || enforced || service.vpn.allowUnsafeCapabilities || boundingSetSpecified;
-        message = "systemd.services.${serviceName} requires an explicit CapabilityBoundingSet assignment for highAssurance. An empty list omits the directive and leaves systemd's default bounding set. Set an empty string to clear capabilities or explicitly acknowledge the risk with vpn.allowUnsafeCapabilities in profile mode.";
-      }
-      {
-        assertion =
-          !validateServices
-          || (!enforced && service.vpn.allowPrivilegedCommands)
-          || (serviceConfig.PermissionsStartOnly or false) == false;
-        message = "systemd.services.${serviceName} requires PermissionsStartOnly to be unset or false. This legacy setting bypasses service sandboxing for lifecycle commands; move privileged setup into a separate trusted unit. ${
-          if enforced then
-            "servicePolicy = enforced does not permit command exceptions."
-          else
-            "highAssurance requires vpn.allowPrivilegedCommands = true to explicitly acknowledge this risk."
-        }";
-      }
-      {
-        assertion = !enforced || (serviceConfig.NoNewPrivileges or false) == true;
-        message = "systemd.services.${serviceName} has servicePolicy = enforced and requires NoNewPrivileges = true.";
-      }
-      {
-        assertion = nsName != null;
-        message = "systemd.services.${serviceName}.vpn.enable requires vpn.namespace to be set, or services.vpnConfinement.defaultNamespace to be configured explicitly.";
-      }
-      {
-        assertion = nsName == null || builtins.hasAttr nsName cfg.namespaces;
-        message = "systemd.services.${serviceName}.vpn.namespace references unknown namespace ${nsDisplay}.";
-      }
-      {
-        assertion =
-          nsName == null || (builtins.hasAttr nsName cfg.namespaces && cfg.namespaces.${nsName}.enable);
-        message = "systemd.services.${serviceName}.vpn.namespace references disabled namespace ${nsDisplay}.";
-      }
-      {
-        assertion =
-          nsName == null || (service.serviceConfig.NetworkNamespacePath or null) == namespacePath nsName;
-        message = "vpn-confinement owns systemd.services.${serviceName}.serviceConfig.NetworkNamespacePath; leave it unset or set it to ${expectedNamespacePath}.";
-      }
-      {
-        assertion = !(service.serviceConfig.PrivateNetwork or false);
-        message = "systemd.services.${serviceName}.serviceConfig.PrivateNetwork conflicts with vpn-confinement namespace management; leave it unset.";
-      }
-      {
-        assertion = joinsNamespaceUnset (service.unitConfig.JoinsNamespaceOf or null);
-        message = "systemd.services.${serviceName}.unitConfig.JoinsNamespaceOf conflicts with vpn-confinement namespace attachment; leave it unset.";
-      }
-      {
-        assertion =
-          !validateServices
-          || (!enforced && service.vpn.allowUnsafeCapabilities)
-          || !(vpnLib.unsafeCapabilities serviceConfig);
-        message =
-          "systemd.services.${serviceName} grants capabilities that can undermine confinement. "
-          + (
-            if enforced then
-              "Remove capabilities; servicePolicy = enforced does not permit capability exceptions."
-            else
-              "Use canonical capability names, remove CAP_NET_ADMIN/CAP_SYS_ADMIN/CAP_NET_RAW or explicitly set vpn.allowUnsafeCapabilities = true."
-          );
-      }
-      {
-        assertion =
-          !validateServices
-          || (!enforced && service.vpn.allowPrivilegedCommands)
-          || vpnLib.privilegedCommandPhases serviceConfig == [ ];
-        message = "systemd.services.${serviceName} has ${lib.concatStringsSep "; " (vpnLib.commandWarnings serviceConfig)}. Use a plain executable without privileged prefixes, or a separate trusted setup unit. ${
-          if enforced then
-            "servicePolicy = enforced does not permit command exceptions."
-          else
-            "highAssurance rejects these commands unless vpn.allowPrivilegedCommands = true explicitly acknowledges the risk."
-        }";
-      }
-      {
-        assertion =
-          !validateServices
-          || (!enforced && service.vpn.allowHostSockets)
-          || vpnLib.unconfinedSockets cfg config.systemd.services config.systemd.sockets serviceName == [ ];
-        message = "systemd.services.${serviceName} has unverified host activation or inherited sockets: ${
-          lib.concatStringsSep ", " (
-            vpnLib.unconfinedSockets cfg config.systemd.services config.systemd.sockets serviceName
+        || (builtins.isList boundingSet && boundingSet != [ ] && all emptyReset boundingSet);
+      capabilities = audit.capabilities serviceConfig;
+      extraCapabilities = lib.subtractLists [ "CAP_NET_BIND_SERVICE" ] capabilities;
+      hostSockets =
+        audit.unconfinedSockets services sockets unitName
+        ++ audit.hostPathAccess service.vpn.sandbox serviceConfig;
+      commands = audit.commandWarnings serviceConfig;
+      families = audit.addressFamilies serviceConfig;
+      # Module sandbox entries that the final serviceConfig lacks.
+      missing = lib.concatLists (
+        mapAttrsToList (
+          key: entries:
+          map (entry: "${key}=${entry}") (
+            builtins.filter (entry: !lib.elem entry (lib.toList (serviceConfig.${key} or [ ]))) entries
           )
-        }. ${
-          if enforced then
-            "Confine the sockets to the same namespace. servicePolicy = enforced does not permit host socket exceptions."
-          else
-            "Confine the sockets to the same namespace or explicitly set vpn.allowHostSockets = true."
-        }";
-      }
-      {
-        assertion = !validateNonRoot || !validatedRootLike || dynamicNonRoot;
-        message =
-          if enforced then
-            "systemd.services.${serviceName} is in namespace ${nsDisplay} and must run non-root. Set serviceConfig.DynamicUser = true or a dedicated non-root serviceConfig.User. servicePolicy = enforced does not permit root exceptions."
-          else
-            "systemd.services.${serviceName} is in high-assurance namespace ${nsDisplay} and must run non-root. Set serviceConfig.DynamicUser = true or non-root serviceConfig.User, or explicitly opt out with vpn.allowRootInHighAssurance = true.";
-      }
-    ]
-  ) vpnEnabledServiceNames;
+        ) service.vpn.sandbox
+      );
+      # Units outside this namespace that run as the same account: User=,
+      # the DynamicUser name that template instances and User= share, or a
+      # numeric User that may be the account's uid.
+      account = audit.accountName service;
+      sharedWith = lib.attrNames (
+        filterAttrs (
+          _: unit:
+          (unit.enable or true)
+          && !(unit.vpn.enable && unit.vpn.namespace == name)
+          && (audit.accountName unit == account || audit.sharesUid config.users.users service unit)
+        ) services
+      );
+      privatePIDs = audit.boolean (serviceConfig.PrivatePIDs or false);
+      protectProc = toString (lib.last ([ "default" ] ++ lib.toList (serviceConfig.ProtectProc or [ ])));
+      numericUid = audit.numericUid service;
+      groups = audit.privilegedGroups config.users.users service;
+      libraryPath = service.environment.LD_LIBRARY_PATH or null;
+      interfaces = serviceConfig.RestrictNetworkInterfaces or [ ];
+      # Validated namespaces reject these; balanced namespaces warn. An
+      # exception flag allows the risk outside enforced and silences it.
+      risks =
+        map
+          (
+            risk:
+            if risk ? flag then
+              "${risk.message} ${hint risk.flag}"
+            else
+              risk.message
+              + lib.optionalString validated " highAssurance and servicePolicy = enforced reject this."
+          )
+          (
+            builtins.filter (risk: risk.when && !(risk ? flag && allowed risk.flag)) [
+              {
+                # Without a known namespace the module sets no families.
+                when = ns != null && (families.unrestricted || families.risky != [ ]);
+                message = "${s}.serviceConfig.RestrictAddressFamilies ${
+                  if families.unrestricted then
+                    "is empty or a ~deny list, so it allows every address family"
+                  else
+                    "allows ${concatStringsSep ", " families.risky}"
+                }; these reach outside the namespace firewall or host-wide kernel state. Use an allow list without AF_BLUETOOTH, AF_PACKET and AF_VSOCK.";
+              }
+              {
+                when = missing != [ ];
+                message = "${s} drops vpn-confinement sandbox entries from its final serviceConfig: ${concatStringsSep ", " missing}. Add to these lists instead of replacing them with mkForce.";
+              }
+              {
+                when = !root && numericUid != null;
+                message = "${s} sets the numeric User ${toString account}, so the login-user, privileged-group and shared-account checks cannot match it to an account. Use a named account from users.users, or DynamicUser = true.";
+              }
+              {
+                when = !root && audit.loginUser config.users.users service;
+                message = "${s} runs as login user ${toString account}, whose user manager (/run/user, systemd-run --user) runs commands outside the namespace. Use DynamicUser = true or a dedicated system user.";
+              }
+              {
+                # PrivatePIDs hides the other units' processes; shared files
+                # remain, as with any shared user (documented).
+                when = !root && sharedWith != [ ] && !privatePIDs;
+                message = "${s} shares the account ${toString account} with units outside the namespace (${concatStringsSep ", " sharedWith}) and runs with PrivatePIDs off, so it can reach their processes, which use another network. Leave PrivatePIDs on, or give the confined service its own user.";
+              }
+              {
+                # Without its own PID namespace the service sees the host's
+                # /proc; only hidepid keeps other users' entries out of it.
+                when =
+                  !privatePIDs
+                  && !lib.elem protectProc [
+                    "invisible"
+                    "ptraceable"
+                    "noaccess"
+                  ];
+                message = "${s} runs with PrivatePIDs off and ProtectProc = \"${protectProc}\", so it can read other users' processes in /proc, including /proc/<pid>/net with the host's addresses and connections. Set ProtectProc = \"invisible\", or leave PrivatePIDs on.";
+              }
+              {
+                when = toString (serviceConfig.PAMName or "") != "";
+                message = "${s} sets PAMName, which opens a login session for its user and can start that user's manager (user@.service) outside the namespace. Remove PAMName.";
+              }
+              {
+                when = !root && groups != [ ];
+                message = "${s} runs with the privileged groups ${concatStringsSep ", " groups} (Group, SupplementaryGroups or the user's groups), which control the host or start containers outside the namespace. Remove them.";
+              }
+              {
+                when = !validated && audit.unsafeCapabilities serviceConfig;
+                flag = "allowUnsafeCapabilities";
+                message = "${s} grants ${concatStringsSep ", " capabilities}; these include capabilities that can leave confinement, or syntax the check cannot read.";
+              }
+              {
+                when = audit.boolean (serviceConfig.PermissionsStartOnly or false);
+                flag = "allowPrivilegedCommands";
+                message = "${s} sets PermissionsStartOnly, which runs lifecycle commands outside the sandbox. Move privileged setup into a separate trusted unit.";
+              }
+              {
+                when = commands != [ ];
+                flag = "allowPrivilegedCommands";
+                message = "${s} has ${concatStringsSep "; " commands}. Use a plain executable, or a separate trusted setup unit.";
+              }
+              {
+                when = hostSockets != [ ];
+                flag = "allowHostSockets";
+                message = "${s} reaches host sockets outside namespace ${toString name}: ${concatStringsSep ", " hostSockets}. Confine activation sockets to the same namespace, keep OpenFile= and Standard*=file: targets under /var/log or /var/lib, do not bind paths the sandbox masks, write these paths without quotes, escapes or specifiers, and do not set RootDirectory or RootImage.";
+              }
+            ]
+          );
+    in
+    {
+      assertions =
+        attachmentChecks s "serviceConfig" service
+        ++ [
+          (check (!audit.boolean (serviceConfig.PrivateNetwork or false))
+            "${s}.serviceConfig.PrivateNetwork conflicts with vpn-confinement namespace management; leave it unset."
+          )
+          (check
+            (
+              allowed "allowRoot"
+              || !(
+                builtins.isString user && (lib.hasInfix "%" user || builtins.match "[^[:space:]]*" user == null)
+              )
+            )
+            "${s} requires a literal User without systemd specifiers or whitespace for non-root validation. Set a dedicated non-root User or use DynamicUser without User."
+          )
+          (check (allowed "allowRoot" || !root)
+            "${s} is in namespace ${toString name} and must run non-root, because a root process can leave confinement through root-owned host files and IPC. Set serviceConfig.DynamicUser = true or a dedicated non-root serviceConfig.User. ${hint "allowRoot"}"
+          )
+        ]
+        ++ optionals validated (map (check false) risks)
+        ++ optionals enforced [
+          (check (exceptions == [ ])
+            "${s} has servicePolicy = enforced and rejects service exception flags: ${concatStringsSep ", " exceptions}. Remove these flags and satisfy the service checks."
+          )
+          (check (clearsBoundingSet && audit.systemdWords (serviceConfig.AmbientCapabilities or [ ]) == [ ])
+            "${s} has servicePolicy = enforced and requires empty CapabilityBoundingSet and AmbientCapabilities. Set CapabilityBoundingSet = \"\"; an empty list omits the clearing directive. Move privileged setup into a separate trusted unit."
+          )
+          (check (audit.boolean (
+            serviceConfig.NoNewPrivileges or false
+          )) "${s} has servicePolicy = enforced and requires NoNewPrivileges = true.")
+        ]
+        ++ optionals (highAssurance && !enforced) [
+          (check
+            (
+              service.vpn.allowUnsafeCapabilities
+              || builtins.isString boundingSet
+              || (builtins.isList boundingSet && boundingSet != [ ] && all builtins.isString boundingSet)
+            )
+            "${s} requires an explicit CapabilityBoundingSet assignment for highAssurance. An empty list omits the directive and leaves systemd's default bounding set. Set an empty string to clear capabilities or explicitly acknowledge the risk with vpn.allowUnsafeCapabilities in profile mode."
+          )
+          (check (service.vpn.allowUnsafeCapabilities || extraCapabilities == [ ])
+            "${s} grants ${concatStringsSep ", " extraCapabilities}, which can undermine confinement. highAssurance allows only CAP_NET_BIND_SERVICE; remove the others or explicitly set vpn.allowUnsafeCapabilities = true."
+          )
+        ];
 
-  socketAssertions = builtins.concatMap (
-    socketName:
+      warnings =
+        optionals (!validated) risks
+        ++ optional service.vpn.allowRootInHighAssurance "${s}.vpn.allowRootInHighAssurance is renamed to vpn.allowRoot, which applies in every profile; set vpn.allowRoot = true instead."
+        ++
+          optional (service.vpn.extraAddressFamilies != [ ])
+            "${s}.vpn.extraAddressFamilies is deprecated: serviceConfig.RestrictAddressFamilies merges with the module's list, which already has AF_UNIX, AF_INET and, with ipv6.mode = \"tunnel\", AF_INET6. Move any other families there."
+        ++
+          optional
+            (!service.vpn.allowPrivilegedCommands && lib.toList (serviceConfig.ExecStart or [ ]) == [ ])
+            "${s} has no ExecStart in Nix; its command comes from a packaged unit (systemd.packages), which vpn-confinement cannot check. Review that unit's Exec and socket settings, or set vpn.allowPrivilegedCommands = true to acknowledge the risk."
+        ++
+          optional (libraryPath != null && !lib.hasInfix "vpn-confinement-nss-systemd" (toString libraryPath))
+            "${s}.environment.LD_LIBRARY_PATH replaces the module's nss-systemd path, so DynamicUser and userdb names no longer resolve inside the namespace. Append ${vpnLib.nssSystemd pkgs config.systemd.package}/lib to it."
+        ++
+          optional (interfaces != [ ] && interfaces != "")
+            "${s}.RestrictNetworkInterfaces resolves interface names in the service manager's namespace and may block VPN traffic. Use namespace nftables for network policy.";
+    };
+
+  # Checks shared by services and sockets.
+  attachmentChecks =
+    s: settings: unit:
     let
-      nsName = nsForSocket socketName;
-      nsDisplay = if nsName == null then "<unset>" else nsName;
-      socket = config.systemd.sockets.${socketName};
-      targetUnit = socketTargetUnit socketName;
-      targetService = serviceNameFromUnit targetUnit;
-      targetExists = builtins.hasAttr targetService config.systemd.services;
-      targetVpnEnabled = targetExists && (config.systemd.services.${targetService}.vpn.enable or false);
-      socketUnit = if hasSuffix ".socket" socketName then socketName else "${socketName}.socket";
-      expectedNamespacePath = if nsName == null then "/run/netns/<namespace>" else namespacePath nsName;
+      name = unit.vpn.namespace;
+      shown = if name == null then "<unset>" else name;
     in
     [
-      {
-        assertion = nsName != null;
-        message = "systemd.sockets.${socketName}.vpn.enable requires vpn.namespace to be set, or services.vpnConfinement.defaultNamespace to be configured explicitly.";
-      }
-      {
-        assertion = nsName == null || builtins.hasAttr nsName cfg.namespaces;
-        message = "systemd.sockets.${socketName}.vpn.namespace references unknown namespace ${nsDisplay}.";
-      }
-      {
-        assertion =
-          nsName == null || (builtins.hasAttr nsName cfg.namespaces && cfg.namespaces.${nsName}.enable);
-        message = "systemd.sockets.${socketName}.vpn.namespace references disabled namespace ${nsDisplay}.";
-      }
-      {
-        assertion = hasSuffix ".service" targetUnit;
-        message = "systemd.sockets.${socketName}.socketConfig.Service must reference a .service unit (got ${targetUnit}).";
-      }
-      {
-        assertion = targetExists;
-        message = "systemd.sockets.${socketName} references missing ${targetUnit}. Define systemd.services.${targetService} for vpn-enabled sockets.";
-      }
-      {
-        assertion = targetVpnEnabled;
-        message = "systemd.sockets.${socketName}.vpn.enable requires systemd.services.${targetService}.vpn.enable = true so socket and service share the same namespace policy.";
-      }
-      {
-        assertion = !targetVpnEnabled || nsFor targetService == nsName;
-        message = "systemd.sockets.${socketName}.vpn.namespace (${nsDisplay}) must match systemd.services.${targetService}.vpn.namespace for ${socketUnit}.";
-      }
-      {
-        assertion =
-          nsName == null || (socket.socketConfig.NetworkNamespacePath or null) == namespacePath nsName;
-        message = "vpn-confinement owns systemd.sockets.${socketName}.socketConfig.NetworkNamespacePath; leave it unset or set it to ${expectedNamespacePath}.";
-      }
-      {
-        assertion = joinsNamespaceUnset (socket.unitConfig.JoinsNamespaceOf or null);
-        message = "systemd.sockets.${socketName}.unitConfig.JoinsNamespaceOf conflicts with vpn-confinement namespace attachment; leave it unset.";
-      }
-    ]
-  ) vpnEnabledSocketNames;
+      (check (name != null)
+        "${s}.vpn.enable requires vpn.namespace, or services.vpnConfinement.defaultNamespace (set automatically when exactly one namespace is enabled)."
+      )
+      (check (
+        name == null || cfg.namespaces ? ${name}
+      ) "${s}.vpn.namespace references unknown namespace ${shown}.")
+      (check (
+        name == null || !(cfg.namespaces ? ${name}) || cfg.namespaces.${name}.enable
+      ) "${s}.vpn.namespace references disabled namespace ${shown}.")
+      (check (name == null || (unit.${settings}.NetworkNamespacePath or null) == path name)
+        "vpn-confinement owns ${s}.${settings}.NetworkNamespacePath; leave it unset or set it to ${path shown}."
+      )
+      (check
+        (lib.elem (unit.unitConfig.JoinsNamespaceOf or null) [
+          null
+          ""
+          [ ]
+        ])
+        "${s}.unitConfig.JoinsNamespaceOf conflicts with vpn-confinement namespace attachment; leave it unset."
+      )
+    ];
 
-  rootWarnings = builtins.concatMap (
-    serviceName:
+  socketChecks =
+    socketName: socket:
     let
-      serviceConfig = config.systemd.services.${serviceName}.serviceConfig or { };
-      user = serviceConfig.User or null;
-      dynamicUser = serviceConfig.DynamicUser or false;
-      rootLike = user == null || user == "" || user == "root" || user == "0";
+      s = "systemd.sockets.${socketName}";
+      name = socket.vpn.namespace;
+      target = audit.socketTarget socketName socket;
+      targetName = lib.removeSuffix ".service" target;
+      targetService = services.${targetName} or null;
+      targetConfined = targetService != null && targetService.vpn.enable;
     in
-    lib.optionals (rootLike && (!(dynamicUser && (user == null || user == "")))) [
-      "systemd.services.${serviceName} has vpn.enable = true but still runs as root. Prefer serviceConfig.DynamicUser = true or set a dedicated non-root serviceConfig.User."
-    ]
-  ) vpnEnabledServiceNames;
+    attachmentChecks s "socketConfig" socket
+    ++ [
+      (check (lib.hasSuffix ".service" target) "${s}.socketConfig.Service must reference a .service unit (got ${target}).")
+      (check (targetService != null)
+        "${s} references missing ${target}. Define systemd.services.${targetName} for vpn-enabled sockets."
+      )
+      (check targetConfined "${s}.vpn.enable requires systemd.services.${targetName}.vpn.enable = true so socket and service share the same namespace policy.")
+      (check (!targetConfined || targetService.vpn.namespace == name)
+        "${s}.vpn.namespace (${toString name}) must match systemd.services.${targetName}.vpn.namespace for ${lib.removeSuffix ".socket" socketName}.socket."
+      )
+    ];
 
-  hardeningWarnings = builtins.concatMap (
-    name:
-    let
-      sc = config.systemd.services.${name}.serviceConfig;
-    in
-    lib.optionals (vpnLib.unsafeCapabilities sc) [
-      "systemd.services.${name} grants unsafe or noncanonical capabilities, including CAP_NET_ADMIN/CAP_SYS_ADMIN/CAP_NET_RAW; a compromised process may bypass confinement."
-    ]
-    ++ map (warning: "systemd.services.${name} has ${warning}.") (vpnLib.commandWarnings sc)
-    ++
-      lib.optionals
-        (vpnLib.unconfinedSockets cfg config.systemd.services config.systemd.sockets name != [ ])
-        [
-          "systemd.services.${name} inherits host or unverified sockets: ${
-            lib.concatStringsSep ", " (
-              vpnLib.unconfinedSockets cfg config.systemd.services config.systemd.sockets name
-            )
-          }. Those descriptors may communicate outside the VPN."
-        ]
-    ++
-      lib.optionals
-        ((sc.RestrictNetworkInterfaces or [ ]) != [ ] && (sc.RestrictNetworkInterfaces or "") != "")
-        [
-          "systemd.services.${name}.RestrictNetworkInterfaces resolves interface names in the service manager's namespace and may block VPN traffic. Use namespace nftables for network policy."
-        ]
-  ) vpnEnabledServiceNames;
+  # Units that join a managed namespace without vpn.enable get none of the
+  # module's dependencies, hardening or checks.
+  managedPaths = mapAttrsToList (name: _: path name) namespaces;
+  rawJoinWarnings =
+    kind: settings: units:
+    mapAttrsToList
+      (
+        unitName: _:
+        "systemd.${kind}.${unitName} joins a vpn-confinement namespace through NetworkNamespacePath without vpn.enable, so it gets none of the module's dependencies, hardening or checks. Set systemd.${kind}.${unitName}.vpn.enable = true and vpn.namespace instead."
+      )
+      (
+        filterAttrs (
+          unitName: unit:
+          !unit.vpn.enable
+          && !lib.hasPrefix "vpn-confinement-" unitName
+          && any (value: lib.elem value managedPaths) (
+            lib.toList (unit.${settings}.NetworkNamespacePath or null)
+          )
+        ) units
+      );
 
-  namespaceWarnings = builtins.concatMap (
-    nsName:
-    let
-      ns = enabledNamespaces.${nsName};
-      wg = ns.wireguard.interface;
-      wgExists = builtins.hasAttr wg config.networking.wireguard.interfaces;
-      wgConfig = if wgExists then config.networking.wireguard.interfaces.${wg} else null;
-    in
-    lib.optionals
-      (wgExists && ns.wireguard.allowHostnameEndpoints && wireguardHasHostnameEndpoints wgConfig)
-      [
-        "services.vpnConfinement.namespaces.${nsName} uses hostname WireGuard peer endpoints on ${wg}. This is allowed only with endpoint refresh enabled and is weaker than literal IP endpoints because hostname resolution is performed by the WireGuard management unit, outside the module's strict DNS guarantee."
-      ]
-    ++
-      lib.optionals
-        (wgExists && ns.securityProfile != "highAssurance" && (wgConfig.privateKey or null) != null)
-        [
-          "services.vpnConfinement.namespaces.${nsName} uses networking.wireguard.interfaces.${wg}.privateKey. Inline WireGuard secrets land in the Nix store; prefer privateKeyFile or generatePrivateKeyFile."
-        ]
-    ++
-      lib.optionals
-        (
-          wgExists
-          && ns.securityProfile != "highAssurance"
-          && builtins.any (peer: (peer.presharedKey or null) != null) (wgConfig.peers or [ ])
-        )
-        [
-          "services.vpnConfinement.namespaces.${nsName} uses an inline networking.wireguard.interfaces.${wg}.peers.*.presharedKey. Inline WireGuard secrets land in the Nix store; prefer presharedKeyFile."
-        ]
-    ++
-      lib.optionals
-        (wgExists && ns.securityProfile != "highAssurance" && !(wgConfig.allowedIPsAsRoutes or true))
-        [
-          "services.vpnConfinement.namespaces.${nsName} uses networking.wireguard.interfaces.${wg}.allowedIPsAsRoutes = false. vpn-confinement expects WireGuard allowedIPs routes to exist inside the namespace; disabling them is advanced and can break reachability or fail-closed assumptions."
-        ]
-    ++
-      lib.optionals
-        (
-          ns.wireguard.endpointPinning.enable
-          && ns.wireguard.socketNamespace != null
-          && ns.wireguard.socketNamespace != "init"
-          && !(builtins.hasAttr ns.wireguard.socketNamespace enabledNamespaces)
-        )
-        [
-          "services.vpnConfinement.namespaces.${nsName}.wireguard.endpointPinning.enable targets socket namespace ${ns.wireguard.socketNamespace}, which is not managed by services.vpnConfinement. Ensure that namespace exists before wireguard-${wg}.service starts."
-        ]
-  ) enabledNamespaceNames;
-
+  findings =
+    mapAttrsToList namespaceFindings namespaces ++ mapAttrsToList serviceFindings (confined services);
 in
 {
-  config = mkMerge [
+  config = lib.mkMerge [
     {
       assertions = [
-        {
-          assertion = cfg.enable || (vpnEnabledServiceNames == [ ] && vpnEnabledSocketNames == [ ]);
-          message = "vpn-enabled services or sockets require services.vpnConfinement.enable = true; refusing to run without confinement.";
-        }
+        (check (cfg.enable || (confined services == { } && confined sockets == { }))
+          "vpn-enabled services or sockets require services.vpnConfinement.enable = true; refusing to run without confinement. Declare a namespace in services.vpnConfinement.namespaces; enable defaults to true once one exists."
+        )
       ];
     }
-    (mkIf cfg.enable {
+    (lib.mkIf cfg.enable {
       assertions = [
-        {
-          assertion = cfg.defaultNamespace == null || vpnLib.isValidNamespaceName cfg.defaultNamespace;
-          message = "services.vpnConfinement.defaultNamespace must begin and end with an alphanumeric character, contain only [A-Za-z0-9_.-], and be at most 64 characters.";
-        }
-        {
-          assertion = cfg.defaultNamespace == null || builtins.hasAttr cfg.defaultNamespace cfg.namespaces;
-          message = "services.vpnConfinement.defaultNamespace must exist in services.vpnConfinement.namespaces.";
-        }
-        {
-          assertion = all vpnLib.isValidNamespaceName namespaceNames;
-          message = "services.vpnConfinement.namespaces keys must begin and end with an alphanumeric character, contain only [A-Za-z0-9_.-], and be at most 64 characters.";
-        }
-        {
-          assertion = unique managedInterfaceNames == managedInterfaceNames;
-          message = "Enabled namespaces must use globally unique WireGuard and host-link interface names.";
-        }
-        {
-          assertion = unique hostLinkSubnets == hostLinkSubnets;
-          message = "Enabled host links must not reuse the same effective hostLink subnet (/30).";
-        }
-        {
-          assertion = unique endpointPinningMarks == endpointPinningMarks;
-          message = "Enabled endpoint pinning namespaces must not reuse the same effective WireGuard fwMark.";
-        }
-        {
-          assertion = builtins.length activeHostLinks <= 16384;
-          message = "hostLink auto-allocation supports up to 16384 enabled host links from 169.254.0.0/16.";
-        }
+        (check
+          (all (name: builtins.match vpnLib.namespaceNamePattern name != null && name != "init") (
+            lib.attrNames cfg.namespaces
+          ))
+          "services.vpnConfinement.namespaces keys must begin and end with an alphanumeric character, contain only [A-Za-z0-9_.-], and be at most 64 characters. \"init\" is reserved: nixpkgs WireGuard treats it as the host namespace."
+        )
+        (check (
+          cfg.defaultNamespace == null || cfg.namespaces ? ${cfg.defaultNamespace}
+        ) "services.vpnConfinement.defaultNamespace must exist in services.vpnConfinement.namespaces.")
+        (check (namespaces == { } || !config.networking.wireguard.useNetworkd)
+          "services.vpnConfinement moves WireGuard interfaces into namespaces, which only the scripted WireGuard backend supports; set networking.wireguard.useNetworkd = false. Host networking can stay on systemd-networkd."
+        )
+        (unique "WireGuard and host-link interface names" (
+          lib.attrNames interfaceUsers
+          ++ concatMap (
+            ns:
+            optionals ns.derived.hostLink.enable [
+              ns.derived.hostLink.hostInterface
+              ns.derived.hostLink.nsInterface
+            ]
+          ) (lib.attrValues namespaces)
+        ))
+        (unique "Host-link subnets" (
+          concatMap (ns: optional ns.derived.hostLink.enable ns.derived.hostLink.subnetIPv4) (
+            lib.attrValues namespaces
+          )
+        ))
+        (unique "Endpoint-pinning fwMarks" (
+          concatMap (
+            ns:
+            optional (
+              ns.wireguard.endpointPinning.enable && !(shared ? ${ns.wireguard.interface})
+            ) ns.wireguard.endpointPinning.fwMark
+          ) (lib.attrValues namespaces)
+        ))
       ]
-      ++ namespaceAssertions
-      ++ serviceAssertions
-      ++ socketAssertions;
+      ++ mapAttrsToList (
+        interface: users:
+        check false "Namespaces ${concatStringsSep ", " users} share WireGuard interface ${interface}; wireguard.interface defaults to \"wg0\". Give each namespace its own interface, for example services.vpnConfinement.namespaces.${lib.last users}.wireguard.interface = \"wg1\"."
+      ) shared
+      ++ concatMap (finding: finding.assertions) findings
+      ++ lib.concatLists (mapAttrsToList socketChecks (confined sockets));
 
-      warnings = rootWarnings ++ hardeningWarnings ++ namespaceWarnings;
-
+      warnings =
+        concatMap (finding: finding.warnings) findings
+        ++ rawJoinWarnings "services" "serviceConfig" services
+        ++ rawJoinWarnings "sockets" "socketConfig" sockets;
     })
   ];
 }

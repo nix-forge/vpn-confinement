@@ -6,63 +6,74 @@ description: Inspect effective VPN confinement without exposing keys or sending 
 Enabling the module installs `vpn-confinement-doctor`:
 
 ```bash
-sudo vpn-confinement-doctor
-sudo vpn-confinement-doctor downloads
-sudo vpn-confinement-doctor downloads --json
+sudo vpn-confinement-doctor          # every namespace
+sudo vpn-confinement-doctor vpn      # one namespace
+sudo vpn-confinement-doctor vpn --json
 ```
 
-It reads the local system and reports namespace existence, default-drop firewall
-chains and their hook attachment, routes, installed peers, configured host ingress, and
-handshake ages. For running services it compares the process's actual namespace
-with the configured namespace and reads its resolver file through the process's
-mount view. The JSON output also includes effective capabilities and systemd
-sandbox settings. Text and JSON report unsafe capabilities, privileged lifecycle commands, host
-sockets, and named exceptions as warnings. An intentional exception stays visible without making
-the exit status fail.
+It prints one verdict per namespace, then each problem with a `fix:` line that
+you can paste into a root shell as printed. A `note:` line before it, if any,
+says what the command affects:
 
-After applying a generated firewall transaction, the lifecycle unit records the installed policy in
-a root-owned runtime directory. The doctor compares current rules with this snapshot, ignoring
-handles and counters but preserving rule order, sets, hooks, and verdicts. The snapshot filename
-includes the generated policy's digest, so a changed configuration cannot reuse an older snapshot.
-Missing snapshots, added accepting rules, missing peers, and missing tunnel routes are issues.
-Endpoint-pinning rules use the same comparison in the socket's birthplace namespace.
+```text
+vpn: 1 problem, 1 critical
+  wg0; balanced profile; service policy profile; DNS strict; IPv6 disable
+  host link: namespace 169.254.18.2, host 169.254.18.1; published TCP 8080
+  critical: namespace firewall differs from the configuration: traffic may not be filtered
+    note: This replaces only this table.
+    fix: ip netns exec vpn /nix/store/…/nft -f /nix/store/…-namespace.nft
+  exception: my-app: vpn.allowPrivilegedCommands
+  service my-app: active, in namespace
+  handshakes: 42 s ago
+```
 
-Exit status `0` means these local checks found no issue. Status `1` reports
-missing or unexpected state. Status `2` indicates invalid arguments or missing
-root access. An inactive service can have valid unit configuration without a
-running process to inspect; the report makes that distinction explicit.
+A `critical` problem means traffic may bypass the tunnel or its filters, or a
+key is exposed. Other problems mean something is stopped, which fails closed.
+Exit status `0` means no problems, `1` problems found, and `2` invalid arguments
+or no root access. `exception:` lines list the
+[security exceptions](../security-exceptions/) that are set, including each
+`connectToHost.tcp` port, which reaches a host service outside the tunnel and
+egress policy; they do not change the exit status. `--help` lists the JSON fields.
 
-The command never reads private keys, queries WireGuard's secret-bearing `dump`
-output, contacts a public IP checker, changes firewall rules, or restarts a unit.
-Its output still contains local network configuration and service names. Review
-it before sharing it publicly.
+## What it checks
+
+The checks run in root-cause order and stop at the first cause that explains
+the rest, so one failure gives one problem:
+
+1. units changing state: rerun in a few seconds;
+2. WireGuard key files: present, owned by root and not readable by others. They
+   are checked with `stat` and never opened;
+3. the namespace, WireGuard and pinning units are active. A stopped tunnel is
+   one problem whose fix starts it and the confined services;
+4. `/run/netns/<name>` exists. If it was deleted outside systemd, running
+   services keep the old namespace, and the fix rebuilds it;
+5. the namespace firewall, the endpoint-pinning table and the host-link
+   forward-drop table each match the configured ruleset, loaded for comparison
+   into a throwaway network namespace. The fix reloads only that table and
+   restarts nothing;
+6. only expected interfaces exist, with the expected kind, IPv6 is disabled on
+   each when `ipv6.mode = "disable"`, and routes and installed peers match the
+   configuration;
+7. each confined service is running unless nothing wants it, its process is in
+   the namespace and sees the namespace `resolv.conf` (compared by inode,
+   without reading either file);
+8. activation sockets, including the `connectToHost` listeners, are in the
+   namespace and not failed or stopped.
+
+The command never reads private or preshared keys, sends no network traffic,
+changes no rule and restarts no unit. Its output contains local network
+configuration and service names; review it before sharing it.
 
 ## Interpret results
 
-An old handshake is not enough to declare a failed VPN. WireGuard can be quiet
-when idle. The report says `reachability: not probed` because it has not tried an
-application connection.
+An old handshake is not a failure: WireGuard is quiet when idle. The doctor
+does not probe reachability. Test a destination you control from the
+application itself; a root `ip netns exec` probe does not reproduce the
+application's user, resolver mounts, sandbox or sockets.
 
-A missing namespace or firewall table deserves investigation before starting an
-application. A wrong process namespace is an error. A wrong resolver file in
-strict mode is also an error. Read unit status for the underlying startup failure:
+For symptoms that the doctor does not catch, see
+[Troubleshooting](../troubleshooting/).
 
-```bash
-systemctl status wireguard-wg0.service vpn-confinement-netns@vpnapps.service
-journalctl -u wireguard-wg0.service -u vpn-confinement-netns@vpnapps.service -b
-```
-
-Use your application to test a destination you control. A root `ip netns exec`
-probe tests namespace routing, but does not reproduce the application's UID,
-resolver mounts, sandbox, or inherited sockets.
-
-These diagnostics are not a security certification. A matching snapshot verifies that the
-installed rules still match the rules captured after application; it does not prove that the
-generated policy is correct or protect against a compromised host administrator. A host socket, a privileged
-helper, or an application-specific communication path can require separate review.
-
-Resolver-file inspection uses Linux `openat2` to keep absolute symlinks inside the
-application's root. It requires Linux 5.6 or newer on the supported x86_64/aarch64
-ABIs and fails verification if that operation is unavailable. It reads configuration
-as root; use application-level tests to establish that the service user can read
-and use it. The libc DNS VM exercises that distinction on a systemd-resolved host.
+These checks are not a security certification. A matching firewall shows that
+the installed rules are the generated ones, not that the generated policy is
+correct, and nothing here protects against a compromised host administrator.
