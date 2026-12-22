@@ -90,8 +90,8 @@ jobs:
   flake-check:
     name: Flake Check (${{ matrix.system }})
     runs-on: ${{ matrix.runs_on }}
-    # The VM suite is estimated at 12-15 minutes serially on a 16-core KVM host; 45
-    # leaves room for a 4-vCPU runner without a cache.
+    # The two VM checks take about 2 minutes on a 16-core KVM host; 45 leaves room
+    # for a 4-vCPU runner building the test closures without a cache.
     timeout-minutes: 45
     permissions:
       contents: read
