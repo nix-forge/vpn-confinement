@@ -8,9 +8,10 @@ let
   cfg = config.services.vpnConfinement;
   audit = import ./service-audit.nix { inherit lib; };
   policies = import ./nftables.nix { inherit lib pkgs; };
+  vpnLib = import ./lib.nix { inherit lib; };
   namespaces = lib.filterAttrs (_: ns: ns.enable) cfg.namespaces;
-  namespaceOf = unit: if unit.vpn.namespace != null then unit.vpn.namespace else cfg.defaultNamespace;
-  members = name: units: lib.filterAttrs (_: unit: unit.vpn.enable && namespaceOf unit == name) units;
+  members =
+    name: units: lib.filterAttrs (_: unit: unit.vpn.enable && unit.vpn.namespace == name) units;
   # The doctor verifies /etc/resolv.conf only where the module bound a generated file there.
   bindsResolvConf =
     unit:
@@ -42,7 +43,12 @@ let
           dns = { inherit (ns.dns) mode servers allowHostResolverIPC; };
           ipv6 = ns.ipv6.mode;
           egress = ns.egress.mode;
-          host = { inherit (hostLink) subnetIPv4 hostAddressIPv4 nsAddressIPv4; };
+          host = {
+            inherit (hostLink) subnetIPv4 hostAddressIPv4 nsAddressIPv4;
+            interface = hostLink.hostInterface;
+            # Host-namespace table that drops forwarded traffic on the host link.
+            forwardTable = if hostLink.enable then vpnLib.hostLinkTableName name else null;
+          };
           hostPorts = lib.unique ns.publishToHost.tcp;
           endpointPinning = pinning.enable;
           endpointTable = (policies.endpoint name ns wg).table;
@@ -69,9 +75,7 @@ let
             ++ lib.optionals (sockets != [ ]) [
               "host or unverified sockets: ${lib.concatStringsSep ", " sockets}"
             ]
-            ++ lib.optionals (unit.vpn.allowRoot or unit.vpn.allowRootInHighAssurance) [
-              "root exception enabled"
-            ]
+            ++ lib.optionals unit.vpn.allowRoot [ "root exception enabled" ]
             ++ lib.optionals unit.vpn.allowUnsafeCapabilities [ "unsafe capability exception enabled" ]
             ++ lib.optionals unit.vpn.allowPrivilegedCommands [ "privileged command exception enabled" ]
             ++ lib.optionals unit.vpn.allowHostSockets [ "host socket exception enabled" ]

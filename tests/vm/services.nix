@@ -72,8 +72,12 @@ in
         probe = lib.recursiveUpdate (probe "apps" "'${pkgs.python3}/bin/python3'" {
           hardeningProfile = "strict";
         }) { serviceConfig.DynamicUser = true; };
+        # Readiness goes through the service manager's notify socket.
         probe-baseline = lib.recursiveUpdate (probe "apps" "\"${pkgs.python3}/bin/python3\"" { }) {
-          serviceConfig.DynamicUser = true;
+          serviceConfig = {
+            DynamicUser = true;
+            Type = "notify";
+          };
         };
         # The documented root exception still cannot reach the service manager.
         probe-root = lib.recursiveUpdate (probe "rooty" "${pkgs.python3}/bin/python3" {
@@ -181,17 +185,31 @@ in
               assert attached(unit, "apps")
 
       with subtest("confined services cannot reach host IPC or see host identity"):
+          # Positive control: each endpoint exists on the host.
+          machine.succeed(
+              "test -S /run/systemd/private && test -S /run/dbus/system_bus_socket && test -S /run/nscd/socket"
+              " && test -S /run/systemd/resolve/io.systemd.Resolve && test -S /nix/var/nix/daemon-socket/socket"
+              " && test -d /run/systemd/report"
+          )
           for unit in ["probe", "probe-baseline", "probe-root"]:
               r = report(unit)
-              for endpoint in ["serviceManager", "systemBus", "nscd", "resolvedVarlink", "systemdRun"]:
+              for endpoint in ["serviceManager", "systemBus", "nscd", "resolvedVarlink", "systemdRun", "nixDaemon", "systemdReport"]:
                   assert not r[endpoint], f"{unit} reached {endpoint}: {r}"
           for unit in ["probe", "probe-baseline"]:
               assert not report(unit)["hostNetVisible"], unit
           assert report("probe-root")["uid"] == 0
 
+      with subtest("confined services still log and report readiness"):
+          # probe-baseline (Type=notify) became active above only through READY=1.
+          for unit in ["probe", "probe-baseline", "probe-root"]:
+              for line in ["probe-stdout", "probe-syslog"]:
+                  machine.wait_until_succeeds(f"journalctl -b -u {unit} -o cat | grep -qx {line}", timeout=10)
+
       with subtest("the namespace resolver survives host resolver rewrites"):
           machine.succeed("resolvectl domain eth1 rewrite.test; resolvectl dns eth1 192.0.2.53")
-          machine.succeed("sleep 2")
+          machine.wait_until_succeeds("grep -q 192.0.2.53 /run/systemd/resolve/resolv.conf")
+          since = machine.succeed("date +%s.%N").strip()
+          machine.wait_until_succeeds(f"jq -e '.time > {since}' /var/lib/probe/report.json")
           r = report("probe")
           assert "nameserver ${tunnel.server4}" in r["resolvConf"], r["resolvConf"]
           assert r["resolved"] == ["${tunnel.server4}"], r

@@ -8,7 +8,6 @@ _: {
     }:
     let
       module = ../modules;
-      evalPkgs = import pkgs.path { inherit (pkgs.stdenv.hostPlatform) system; };
       vmTest =
         file:
         pkgs.testers.runNixOSTest {
@@ -19,12 +18,9 @@ _: {
     {
       checks = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
         {
-          # Every evaluation-time property: rejections, unit wiring and the
-          # firewall over the option matrix.
-          eval = import ../tests/eval {
-            inherit lib module;
-            pkgs = evalPkgs;
-          };
+          # Every evaluation-time property: rejections and warnings, the
+          # service audit, and the firewall over the option matrix.
+          eval = import ../tests/eval { inherit lib module pkgs; };
 
           doctor = pkgs.runCommand "vpn-confinement-doctor-tests" { nativeBuildInputs = [ pkgs.python3 ]; } ''
             cp -r ${../modules} modules

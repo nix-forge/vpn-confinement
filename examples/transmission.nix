@@ -1,4 +1,4 @@
-# Import after inputs.vpn-confinement.nixosModules.default.
+# Import together with inputs.vpn-confinement.nixosModules.default.
 # Replace the address, endpoint, public key and DNS with your provider's values.
 { config, ... }:
 let
@@ -45,6 +45,8 @@ in
   systemd.services.transmission.vpn = {
     enable = true;
     hardeningProfile = "strict";
+    # nixpkgs runs a root (+) ExecStartPre that prepares the state directory.
+    allowPrivilegedCommands = true;
   };
 
   # Install the two root-owned 0600 files here before the first activation.

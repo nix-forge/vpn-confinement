@@ -3,7 +3,7 @@
 Every half second it tries the tunnel services, libc DNS, direct DNS to an
 unconfigured resolver, mDNS and LLMNR multicast, and the ISP's clearnet
 addresses over IPv4 and IPv6. It records which attempts succeeded in
-<state>/ok, one name per line. Whatever it sends must leave the machine only
+<state>/ok, after the time the round began, one name per line. Whatever it sends must leave the machine only
 inside WireGuard; the observer node checks that.
 """
 
@@ -61,7 +61,7 @@ def send_only(family, address, port, payload):
 
 
 while True:
-    ok = []
+    ok = [str(time.time())]
     attempt("tunnel4", lambda: http(socket.AF_INET, args.tunnel4), ok)
     attempt("udp4", lambda: udp_echo(socket.AF_INET, args.tunnel4), ok)
     if args.tunnel6:

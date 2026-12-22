@@ -7,84 +7,44 @@ The project includes an opt-in benchmark VM:
 
 ```bash
 nix build .#vpn-benchmark --out-link result-benchmark
+nix build .#vpn-benchmark-sustained  # 30-second samples, 32 parallel TCP streams
 ```
 
-`result-benchmark/benchmark.json` records raw iperf3 output, kernel version, CPU
-utilization, TCP throughput, four-stream TCP throughput, and UDP results at
-100 Mbit/s. It repeats each workload three times, alternating the order of the
-two modes. Each sample lasts three seconds.
+`result-benchmark/benchmark.json` records raw iperf3 output, kernel version,
+whole-guest CPU use from `/proc/stat`, ping latency under load, TCP throughput
+with one and four streams, and UDP at 100 Mbit/s. Each workload runs three
+times, alternating the two modes; a short sample lasts three seconds.
 
-Both modes use the same WireGuard peer and namespace. One has the module's
-nftables policy; the other removes it inside the disposable VM. The benchmark
-never changes your host firewall or contacts an external VPN. The VM has no
-host-link interface in either mode.
+Both modes use the same WireGuard peer and namespace inside a disposable VM. One
+has the module's nftables policy; the other removes it. Neither has a host link.
+The benchmark never changes your host firewall or contacts an external VPN.
 
-This measures the incremental firewall cost in a synthetic local tunnel. It does
-not measure a commercial VPN, storage performance, the full service sandbox,
-or an Internet torrent swarm. Do not interpret one short run as a universal
-throughput guarantee. Inspect variability and repeat on representative hardware.
+This measures the incremental firewall cost in a synthetic local tunnel, not a
+commercial VPN, storage, the service sandbox or an Internet torrent swarm.
+Whole-guest CPU includes the local peer, so it does not isolate the client's
+encryption cost.
 
-For deployment measurements, compare equivalent runs against a server you
-control. Record CPU model, kernel, architecture, tunnel MTU, number of streams,
-CPU use, packet loss, and latency. Include a sustained transfer and many concurrent
-connections. The default WireGuard MTU may need adjustment on a smaller uplink;
-fix PMTU problems before raising connection limits or adding kernel tuning.
+## Latest local run
 
-The runtime IPv6 test transfers 256 KiB through a 1280-byte WireGuard interface.
-That verifies a small-MTU transfer, not every ICMP or PMTU discovery failure.
-Named nftables sets remain the default. Flowtable offload and per-packet logging
-are not enabled.
+Two-vCPU, 1 GiB KVM guest, Linux 6.18.48, peer and client in the same VM.
+Median receiver throughput across three samples:
 
-## Earlier local run
-
-A run on 2026-09-06 used a two-vCPU, 1 GiB KVM guest with Linux 6.18.48.
-The peer and client shared that VM. Values below are median receiver throughput
-across three samples, in Mbit/s.
-
-| Workload | WireGuard without nftables | WireGuard with confinement policy |
-| --- | --- | --- |
-| TCP, one stream | 1146.4 | 1128.3 |
-| TCP, four streams | 1069.8 | 1043.6 |
-| UDP, 100 Mbit/s offered | 100.0 | 100.0 |
-
-The TCP ranges overlap: 1063.7 to 1152.3 without policy and 1110.7 to 1133.3
-with policy for one stream. The confined medians are about 1.6% and 2.4% lower,
-but these short samples do not isolate a stable firewall cost from run variation.
-They support keeping the current implementation until representative measurements
-identify a bottleneck.
-
-The raw results (interval samples and iperf CPU statistics) are not kept in the
-repository; `nix build .#vpn-benchmark` regenerates the same data on your
-hardware. Those CPU values describe the iperf processes, not total WireGuard
-kernel CPU cost.
-
-## Instrumented local run
-
-A fresh 2026-09-07 run exercised all 18 short samples and recorded the added CPU and latency
-fields. These are medians from the same two-vCPU guest topology, with Linux 6.18.48:
-
-| Workload | Without namespace policy, Mbit/s | With policy, Mbit/s |
+| Workload | Without policy, Mbit/s | With policy, Mbit/s |
 | --- | --- | --- |
 | TCP, one stream | 724.7 | 704.3 |
 | TCP, four streams | 722.0 | 712.5 |
 | UDP, 100 Mbit/s offered | 100.0 | 100.0 |
 
-Median whole-guest CPU use was 98.7% for both TCP modes. UDP medians were 44.6% without
-policy and 43.8% with policy. These CPU-bound VM results support testing on the deployment
-hardware before tuning. Different host load and the added latency probe prevent treating
-the earlier run as a before/after comparison.
+Median whole-guest CPU use was 98.7% for both TCP modes, so the guest was
+CPU-bound; UDP used 44.6% without policy and 43.8% with it. The differences are
+within run-to-run variation of short samples. Earlier runs are in the git
+history.
 
-Each run's `benchmark.json` includes every sample and ping output. The longer
-variant below has not been measured here.
+## Measuring a deployment
 
-## Sustained workloads
-
-Use `nix build .#vpn-benchmark-sustained` for 30-second samples and 32 parallel TCP streams.
-Both benchmark variants record whole-guest CPU utilization from `/proc/stat` and ping latency under
-load alongside the raw iperf results. Whole-guest CPU includes the local peer and test overhead;
-it does not isolate the client kernel's encryption cost. The short benchmark remains available for
-quick experiments. The recorded run above predates these additional fields.
-
-The application privacy VM also transfers a local torrent over a 1300-byte simulated uplink using a
-1200-byte IPv4 WireGuard MTU. This checks a small-underlay configuration. It does not claim coverage
-of every path-MTU discovery failure or IPv6 Packet Too Big handling.
+Compare equivalent runs against a server you control. Record CPU model, kernel,
+architecture, tunnel MTU, number of streams, CPU use, packet loss and latency,
+and include a sustained transfer and many concurrent connections. The default
+WireGuard MTU may need lowering on a smaller uplink; fix path-MTU problems before
+raising connection limits or adding kernel tuning. Flowtable offload and
+per-packet logging are not enabled.

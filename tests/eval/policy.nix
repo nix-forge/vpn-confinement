@@ -205,15 +205,40 @@ let
       pinTables "vpn.apps" == [ ]
       || lib.intersectLists (pinTables "vpn.apps") (pinTables "vpn-apps") != [ ]
     ) "endpoint-pinning tables of vpn.apps and vpn-apps are missing or collide"
+    # Kernels booted with ipv6.disable=1 have no IPv6 sysctls to write.
     ++ lib.optional (
-      (config.systemd.services."svc-a".serviceConfig.NetworkNamespacePath or null) != "/run/netns/a"
-    ) "svc-a is not attached";
+      builtins.match "(.*)-d /proc/sys/net/ipv6(.*)disable_ipv6=1(.*)"
+        config.systemd.services."vpn-confinement-netns@vpnapps".script == null
+    ) "the IPv6 sysctls of vpnapps do not check that the kernel has IPv6"
+    # m15 keeps its WireGuard socket in the managed namespace m14.
+    ++ lib.optional (
+      config.systemd.services."vpn-confinement-endpoint-pinning@m15".serviceConfig.NetworkNamespacePath
+        or null != "/run/netns/m14"
+      || !builtins.elem "vpn-confinement-netns@m14.service" config.systemd.services.wireguard-wg-m15.bindsTo
+    ) "m15 does not pin and bind its WireGuard socket in namespace m14"
+    # restrictBind allows exactly the declared ingress ports.
+    ++ lib.concatMap (
+      spec:
+      let
+        unit = config.systemd.services."svc-${spec.name}".serviceConfig;
+        sorted = list: lib.sort lib.lessThan (lib.unique list);
+        declared = [
+          "tcp:51413"
+          "tcp:8080"
+          "udp:51413"
+        ];
+      in
+      lib.optional (
+        spec.publish
+        && (
+          sorted (unit.SocketBindAllow or [ ]) != declared
+          || !builtins.elem "any" (unit.SocketBindDeny or [ ])
+        )
+      ) "svc-${spec.name} restrictBind allows ${builtins.toJSON unit.SocketBindAllow or [ ]}"
+    ) namespaces;
 in
 {
-  batch = {
-    inherit modules check;
-    accepted = true;
-  };
+  batch = { inherit modules check; };
 
   manifest =
     config:
@@ -234,7 +259,7 @@ in
         dnsServers = ns.dns.servers;
         publishToHost = ns.publishToHost.tcp;
         fromTunnel = ns.ingress.fromTunnel;
-        nsInterface = ns.hostLink.nsIf;
+        inherit (ns.derived.hostLink) nsInterface hostInterface;
         hostAddress = ns.derived.hostLink.hostAddressIPv4;
         unitText = textOf netns;
       }

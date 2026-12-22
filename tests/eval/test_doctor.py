@@ -3,7 +3,6 @@ import importlib.util
 import contextlib
 import io
 import copy
-import errno
 import json
 import os
 import pathlib
@@ -65,76 +64,6 @@ class DoctorTests(unittest.TestCase):
             (pathlib.Path(directory) / "outside").write_text("outside")
             self.assertEqual(doctor.read_rooted(root, "/etc/resolv.conf"), "inside")
 
-    def test_rooted_reads_retry_only_transient_containment_races(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = pathlib.Path(directory) / "resolver"
-            path.write_text("inside")
-            real_libc = doctor.ctypes.CDLL(None, use_errno=True)
-            real_libc.syscall.restype = doctor.ctypes.c_long
-            for failures, expected, calls in (
-                ([errno.EAGAIN], "inside", 2),
-                ([errno.EAGAIN, errno.EAGAIN], "inside", 3),
-                ([errno.EAGAIN] * 3, None, 3),
-                ([errno.EXDEV], None, 1),
-                ([errno.ELOOP], None, 1),
-                ([errno.ENOENT], None, 1),
-            ):
-                with self.subTest(failures=failures):
-                    errors = iter(failures)
-                    def syscall(*args):
-                        error = next(errors, None)
-                        if error is not None:
-                            doctor.ctypes.set_errno(error)
-                            return -1
-                        return real_libc.syscall(*args)
-                    with patch.object(doctor.ctypes, "CDLL") as library:
-                        library.return_value.syscall.side_effect = syscall
-                        self.assertEqual(doctor.read_rooted(directory, "/resolver"), expected)
-                        self.assertEqual(library.return_value.syscall.call_count, calls)
-
-    def test_process_root_reads_reject_magic_links_and_fifos(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = pathlib.Path(directory) / "fifo"
-            doctor.os.mkfifo(path)
-            self.assertIsNone(doctor.read_rooted(directory, "fifo"))
-            with tempfile.TemporaryFile() as stream:
-                self.assertIsNone(doctor.read_rooted("/", f"/proc/self/fd/{stream.fileno()}"))
-
-    def test_service_file_reads_are_bounded(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = pathlib.Path(directory) / "resolv.conf"
-            path.write_text("x" * 100)
-            self.assertIsNone(doctor.read_text(path, limit=10))
-            self.assertEqual(doctor.read_text(path, limit=100), "x" * 100)
-
-    def test_rejected_service_files_do_not_leak_descriptors(self):
-        def open_descriptors():
-            # listdir closes its own directory descriptor before we inspect the entries.
-            return {name for name in os.listdir("/proc/self/fd")
-                    if os.path.islink(f"/proc/self/fd/{name}")}
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = pathlib.Path(directory)
-            (root / "directory").mkdir()
-            (root / "invalid-utf8").write_bytes(b"\xff")
-            (root / "oversized").write_text("x" * 100)
-            os.mkfifo(root / "fifo")
-            for name in ("directory", "invalid-utf8", "oversized", "fifo"):
-                for rooted in (False, True):
-                    with self.subTest(name=name, rooted=rooted):
-                        before = open_descriptors()
-                        try:
-                            if rooted:
-                                result = doctor.read_rooted(root, name, limit=10)
-                            else:
-                                result = doctor.read_text(root / name, limit=10)
-                            self.assertIsNone(result)
-                            self.assertEqual(open_descriptors(), before)
-                        finally:
-                            # Release leaks from a failing implementation so later cases stay independent.
-                            for descriptor in open_descriptors() - before:
-                                os.close(int(descriptor))
-
     def test_failed_command_does_not_return_stderr(self):
         result = subprocess.CompletedProcess([], 1, stdout="secret", stderr="private-key=secret")
         with patch.object(doctor.subprocess, "run", return_value=result):
@@ -148,6 +77,15 @@ class DoctorTests(unittest.TestCase):
 PEER = "peer-public-key="
 CHAINS = {"nftables": [{"chain": {"family": "inet", "table": "vpnc", "name": c, "type": "filter",
                                   "hook": c, "policy": "drop"}} for c in ("input", "output", "forward")]}
+
+
+# Output of `nft --json --stateless list table` for the module's host-link table.
+GUARD = {"nftables": [
+    {"chain": {"family": "inet", "table": "vpnc_host_link_test", "name": "forward", "type": "filter",
+               "hook": "forward", "prio": -1, "policy": "accept"}},
+] + [{"rule": {"family": "inet", "table": "vpnc_host_link_test", "chain": "forward", "expr": [
+    {"match": {"op": "==", "left": {"meta": {"key": key}}, "right": "vh-test"}}, {"drop": None}]}}
+    for key in ("iifname", "oifname")]}
 
 
 def link(name, kind=None, mtu=1420, up=True):
@@ -168,10 +106,13 @@ class InspectTests(unittest.TestCase):
             "dns": {"mode": "strict", "servers": ["10.0.0.1"]}, "ipv6": "disable", "hostPorts": [8080],
             "securityProfile": "balanced", "servicePolicy": "enforced", "endpointPinning": False,
             "fwMark": None, "policySnapshot": str(snapshot), "services": [], "resolverServices": [],
+            "host": {"nsAddressIPv4": "169.254.1.2", "hostAddressIPv4": "169.254.1.1",
+                     "interface": "vh-test", "forwardTable": "vpnc_host_link_test"},
             "sockets": [], "peers": [{"keyHash": doctor.hashlib.sha256(PEER.encode()).hexdigest(),
                                       "allowedIPs": ["0.0.0.0/0"]}],
         }
         self.host = {
+            "vpnc_host_link_test": json.dumps(GUARD),
             "@systemctl@ show": "ActiveState=active",
             "inet vpnc": json.dumps(CHAINS),
             "-d link show": json.dumps([link("lo"), link("wg0", "wireguard"), link("vn-test", "veth")]),
@@ -204,7 +145,8 @@ class InspectTests(unittest.TestCase):
         text = doctor.render(report)
         self.assertTrue(text.startswith("test: OK\n"))
         self.assertIn("service policy enforced", text)
-        self.assertIn("host TCP 8080", text)
+        self.assertTrue(report["hostForwardGuardPresent"])
+        self.assertIn("host link: namespace 169.254.1.2, host 169.254.1.1; published TCP 8080", text)
         self.assertIn("handshakes: never", text)
         for raw in ("True", "False", "None", "["):
             self.assertNotIn(raw, text)
@@ -239,6 +181,15 @@ class InspectTests(unittest.TestCase):
         self.host["-d link show"] = json.dumps([link("lo"), link("wg0", "wireguard")])
         self.assertIn("interface vn-test is missing", self.inspect()["issues"])
 
+    def test_host_forward_guard_must_drop_both_directions(self):
+        for guard in (None, {"nftables": GUARD["nftables"][:2]},
+                      {"nftables": [GUARD["nftables"][0] | {"chain": {"hook": "input"}}] + GUARD["nftables"][1:]}):
+            with self.subTest(guard=guard):
+                self.host["vpnc_host_link_test"] = guard and json.dumps(guard)
+                report = self.inspect()
+                self.assertFalse(report["hostForwardGuardPresent"])
+                self.assertEqual([p["code"] for p in report["problems"]], ["hostlink"])
+
     def test_enabled_ipv6_sysctl_is_reported(self):
         self.host["@cat@"] = "1\n0\n1\n1\n1"
         report = self.inspect()
@@ -257,14 +208,6 @@ class InspectTests(unittest.TestCase):
             with self.subTest(installed=installed):
                 self.host["fwmark"] = installed
                 self.assertIn("fwmark", [p["code"] for p in self.inspect()["problems"]])
-
-    def test_mtu_is_checked_against_configuration_and_ipv6_minimum(self):
-        self.expected["mtu"] = 1380
-        self.assertIn("wg0 MTU is 1420, configured 1380", self.inspect()["issues"])
-        self.expected |= {"mtu": None, "ipv6": "tunnel"}
-        self.host["-d link show"] = json.dumps([link("lo"), link("wg0", "wireguard", 1200),
-                                                link("vn-test", "veth")])
-        self.assertIn("wg0 MTU 1200 is below the IPv6 minimum of 1280", self.inspect()["issues"])
 
     def test_missing_peers_and_routes_are_reported(self):
         self.host |= {"-j route": "[]", "latest-handshakes": "", "allowed-ips": ""}

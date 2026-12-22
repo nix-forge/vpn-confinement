@@ -36,7 +36,7 @@ let
     bindsTo = units;
   };
   # A managed namespace that holds the WireGuard UDP socket, if any.
-  birthplace =
+  managedSocketNamespace =
     ns:
     let
       socketNamespace = ns.wireguard.socketNamespace;
@@ -68,7 +68,6 @@ let
     in
     {
       description = "Prepare VPN confinement namespace ${name}";
-      before = [ (wireguardUnit ns) ];
       partOf = [ (wireguardUnit ns) ];
       # Host nftables may flush the host-link table; start after it.
       after = optional link.enable "nftables.service";
@@ -79,22 +78,19 @@ let
         ];
         RuntimeDirectory = policy.runtimeDirectory;
       };
+      # postStop (ExecStopPost) also runs after a failed start.
       script = ''
         set -eu
-        cleanup_failed_start() {
-          ${removeHostLink}
-          ${ip} netns del ${name} 2>/dev/null || true
-        }
-        success=0
-        trap 'if [ "$success" -ne 1 ]; then cleanup_failed_start; fi' EXIT INT TERM
-
         # Never reuse a namespace left by a failed stop or another tool.
         ${pkgs.coreutils}/bin/mkdir -p /run/netns
         ${ip} netns del ${name} 2>/dev/null || true
         ${ip} netns add ${name}
         ${ip} -n ${name} link set lo up
         ${optionalString (ns.ipv6.mode == "disable") ''
-          ${inNamespace} ${pkgs.procps}/bin/sysctl -q -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
+          # Absent when the kernel booted with ipv6.disable=1.
+          if [ -d /proc/sys/net/ipv6 ]; then
+            ${inNamespace} ${pkgs.procps}/bin/sysctl -q -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
+          fi
         ''}
         # The policy is loaded before any interface other than lo exists.
         ${inNamespace} ${nft} -f ${policy.file}
@@ -108,7 +104,6 @@ let
           ${ip} -n ${name} link set ${link.nsInterface} up
         ''}
         ${inNamespace} ${pkgs.runtimeShell} -c ${lib.escapeShellArg policy.capture}
-        success=1
       '';
       postStop = ''
         ${removeHostLink}
@@ -120,14 +115,13 @@ let
     name: ns:
     let
       policy = rulesets.endpoint name ns config.networking.wireguard.interfaces.${ns.wireguard.interface};
-      source = birthplace ns;
+      source = managedSocketNamespace ns;
       socketNamespace = ns.wireguard.socketNamespace;
     in
     mkMerge [
       (bindTo (optional (source != null) (netnsUnit source)))
       {
         description = "Pin WireGuard endpoints of ${ns.wireguard.interface}";
-        before = [ (wireguardUnit ns) ];
         # A host nftables restart or flush removes this table; restart with it.
         after = [ "nftables.service" ];
         partOf = [
@@ -160,7 +154,7 @@ let
     bindTo (
       [ (netnsUnit name) ]
       ++ optional ns.wireguard.endpointPinning.enable (pinningUnit name)
-      ++ optional (birthplace ns != null) (netnsUnit (birthplace ns))
+      ++ optional (managedSocketNamespace ns != null) (netnsUnit (managedSocketNamespace ns))
     );
 
   wireguardInterface =
@@ -179,6 +173,10 @@ let
         );
       }
       (mkIf (peer != null) {
+        # nixpkgs requires a refresh loop to keep a hostname endpoint current.
+        dynamicEndpointRefreshSeconds = mkIf ((vpnLib.parseEndpoint peer.endpoint).family == "dns") (
+          mkDefault 300
+        );
         privateKeyFile = mkDefault ns.wireguard.privateKeyFile;
         ips = mkDefault ns.wireguard.addresses;
         mtu = mkDefault ns.wireguard.mtu;

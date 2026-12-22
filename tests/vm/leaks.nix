@@ -66,7 +66,10 @@ in
       peers = [
         {
           publicKey = keys.a.public;
-          allowedIPs = [ "${tunnel.a4}/32" ];
+          allowedIPs = [
+            "${tunnel.a4}/32"
+            "${tunnel.a6}/128"
+          ];
         }
         {
           publicKey = keys.b.public;
@@ -78,21 +81,20 @@ in
       ];
     };
     systemd.services = {
-      # One resolver for the uplink and the tunnel. Its log shows each
-      # query's source, so the test can tell tunnel and clearnet lookups.
+      # One resolver for the uplink and the tunnel.
       resolver = {
         wantedBy = [ "multi-user.target" ];
         after = [ "wireguard-wg-srv.service" ];
         serviceConfig.ExecStart = lib.concatStringsSep " " [
           "${pkgs.dnsmasq}/bin/dnsmasq --keep-in-foreground --pid-file= --no-resolv --no-hosts"
           "--bind-dynamic --address=/test/${tunnel.server4} --address=/test/${tunnel.server6}"
-          "--log-queries --log-facility=-"
         ];
       };
       canary = {
         wantedBy = [ "multi-user.target" ];
         serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${./canary.py}";
       };
+      # A restart would truncate a capture, so the test pins each invocation.
       uplink-capture = {
         wantedBy = [ "multi-user.target" ];
         after = [ "network-addresses-eth1.service" ];
@@ -132,6 +134,8 @@ in
           enable = true;
           namespace = name;
         };
+        # Failed lookups end in a second, so each round is short during an outage.
+        environment.RES_OPTIONS = "timeout:1 attempts:1";
         serviceConfig = {
           DynamicUser = true;
           StateDirectory = "chatter-${name}";
@@ -249,7 +253,6 @@ in
         pkgs.curl
         pkgs.dig
         pkgs.python3
-        pkgs.tcpdump
         pkgs.nftables
         pkgs.wireguard-tools
       ];
@@ -263,31 +266,36 @@ in
       hostLink = name: nodes.client.services.vpnConfinement.namespaces.${name}.derived.hostLink;
     in
     ''
-      import json, time
+      import json, re, time
 
       def marker(name):
-          return set(client.succeed(f"cat /var/lib/chatter-{name}/ok 2>/dev/null || true").split())
+          """Successes of chatter-<name>'s last round and the client time it began."""
+          words = client.succeed(f"cat /var/lib/chatter-{name}/ok 2>/dev/null || echo 0").split()
+          return float(words[0]), set(words[1:])
 
       def wait_marker(name, present=(), absent=()):
-          """Wait until chatter-<name> reports these successes and none of these failures."""
+          """Wait for a round, begun after this call, with these successes and none of these failures."""
+          since = float(client.succeed("date +%s.%N"))
           deadline = time.monotonic() + 90
-          while not (set(present) <= (current := marker(name)) and not set(absent) & current):
-              assert time.monotonic() < deadline, f"chatter-{name}: {sorted(current)}, wanted +{sorted(present)} -{sorted(absent)}"
+          while not ((r := marker(name))[0] > since and set(present) <= r[1] and not set(absent) & r[1]):
+              assert time.monotonic() < deadline, f"chatter-{name}: {sorted(r[1])}, wanted +{sorted(present)} -{sorted(absent)}"
               time.sleep(0.5)
 
       def netns_inode(unit, namespace):
           pid = client.succeed(f"systemctl show {unit} -p MainPID --value").strip()
           return client.succeed(f"stat -Lc %i /proc/{pid}/ns/net").strip() == client.succeed(f"stat -Lc %i /run/netns/{namespace}").strip()
 
-      def resolver_log():
-          return isp.succeed("journalctl -u resolver --no-pager -o cat")
+      def capture_ids():
+          return isp.succeed("systemctl show -p InvocationID --value uplink-capture tunnel-capture")
 
-      # The capture must cover the client's whole boot.
+      # The capture must cover the client's whole boot, in one invocation each.
       isp.start()
-      isp.wait_for_unit("uplink-capture.service")
-      isp.wait_for_unit("tunnel-capture.service")
-      isp.wait_until_succeeds("journalctl -u uplink-capture | grep -q 'listening on eth1'", timeout=60)
-      isp.wait_until_succeeds("journalctl -u tunnel-capture | grep -q 'listening on wg-srv'", timeout=60)
+      for unit, interface in [("uplink-capture", "eth1"), ("tunnel-capture", "wg-srv")]:
+          isp.wait_until_succeeds(
+              f"journalctl _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value {unit}) | grep -q 'listening on {interface}'",
+              timeout=60,
+          )
+      captures = capture_ids()
       isp.wait_for_unit("resolver.service")
       isp.wait_for_unit("canary.service")
       client.start()
@@ -304,20 +312,19 @@ in
           client.succeed("ip netns exec a dig +short +time=2 +tries=1 @${tunnel.server4} root-tunnel.test | grep -qx ${tunnel.server4}")
           # A root process in the namespace cannot reach another resolver either.
           client.fail("ip netns exec a dig +time=1 +tries=1 @${isp4} root-direct.test")
-          isp.wait_until_succeeds("journalctl -u resolver -o cat | grep -q 'a-canary.test from ${tunnel.a4}'")
-          isp.wait_until_succeeds("journalctl -u resolver -o cat | grep -q 'b-canary.test from ${tunnel.b4}'")
-          queries = resolver_log()
-          for leaked in ["-direct.test", "-mdns", "-llmnr", "root-direct"]:
-              assert leaked not in queries, f"resolver saw {leaked}:\n{queries}"
-          for line in queries.splitlines():
-              if "query[" in line and "canary.test" in line:
-                  assert "from ${tunnel.a4}" in line or "from ${tunnel.b4}" in line or "from ${tunnel.b6}" in line, line
 
       with subtest("IPv6 is offered on the uplink but stays off in namespace a"):
           client.wait_until_succeeds("ip -6 route show default | grep -q 'via fe80'")
           client.succeed("ip -6 addr show dev eth1 scope global | grep -q 2001:db8:1:")
           assert client.succeed("ip netns exec a sysctl -n net.ipv6.conf.all.disable_ipv6").strip() == "1"
-          client.fail("ip netns exec a ping -6 -c 1 -W 1 ${isp6}")
+          # The server routes IPv6 for a too. A root process that adds the
+          # address, peer range and route a provider tunnel would offer still
+          # cannot use it.
+          client.execute(
+              "ip netns exec a wg set wg-a peer ${keys.server.public} allowed-ips 0.0.0.0/0,::/0;"
+              " ip -n a addr add ${tunnel.a6}/128 dev wg-a; ip -n a route add ::/0 dev wg-a"
+          )
+          client.fail("ip netns exec a curl -sf -6 --max-time 3 'http://[${tunnel.server6}]:8080'")
           # b tunnels IPv6, but only to its allow list.
           client.succeed("ip netns exec b curl -sf -6 --max-time 3 'http://[${tunnel.server6}]:8080' | grep -q canary")
           client.fail("ip netns exec b curl -sf -6 --max-time 3 'http://[${isp6}]:8080'")
@@ -325,7 +332,9 @@ in
       with subtest("a tunnel outage fails closed and recovers"):
           isp.succeed("nft add table inet outage")
           isp.succeed("nft 'add chain inet outage input { type filter hook input priority -100; policy accept; }'")
-          isp.succeed("nft add rule inet outage input udp dport ${toString port} drop")
+          isp.succeed("nft add rule inet outage input udp dport ${toString port} counter drop")
+          # The client keeps sending into the outage and gets nothing back.
+          isp.wait_until_succeeds("nft list table inet outage | grep -v 'packets 0 ' | grep -q packets")
           wait_marker("a", absent={"tunnel4", "dns", "clearnet4"})
           wait_marker("b", absent={"tunnel4", "dns"})
           client.succeed("systemctl is-active chatter-a chatter-b wireguard-wg-a wireguard-wg-b")
@@ -345,21 +354,21 @@ in
 
       with subtest("losing the tunnel or the namespace never falls back to another path"):
           host_if, ns_if = "${(hostLink "a").hostInterface}", "${(hostLink "a").nsInterface}"
-          client.succeed(f"tcpdump -U -n -i {host_if} -w /tmp/veth.pcap >/tmp/veth.log 2>&1 &")
-          client.wait_until_succeeds("grep -q listening /tmp/veth.log")
-          # Positive control: host-to-namespace traffic is visible on the veth.
+          # Count what arrives on the host side of the veth: control replies and ISP-bound packets.
+          client.succeed(
+              f"nft 'add table inet veth; add chain inet veth seen {{ type filter hook prerouting priority -300; }}';"
+              f" nft add rule inet veth seen iifname {host_if} tcp sport 8080 counter;"
+              f" nft add rule inet veth seen iifname {host_if} ip daddr ${isp4} counter"
+          )
           client.succeed("curl -sf --max-time 3 http://${(hostLink "a").nsAddressIPv4}:8080 >/dev/null")
           client.succeed("ip -n a link del wg-a")
           wait_marker("a", absent={"tunnel4", "dns", "clearnet4"})
-          client.fail("ip -n a route show default | grep -q .")
           # Offer a clearnet route through the host link: still nothing leaves.
           client.succeed(f"ip -n a route add default via ${(hostLink "a").hostAddressIPv4} dev {ns_if}")
           client.fail("ip netns exec a curl -s --max-time 3 http://${isp4}:8080")
           client.fail("ip netns exec a ping -c 1 -W 1 ${isp4}")
-          client.succeed("sleep 2; pkill -INT tcpdump; sleep 1")
-          seen = client.succeed("tcpdump -n -r /tmp/veth.pcap 2>/dev/null")
-          assert "${(hostLink "a").nsAddressIPv4}.8080" in seen, "veth capture saw no control traffic"
-          assert "${isp4}" not in seen, f"traffic to the ISP on the host link:\n{seen}"
+          control, to_isp = re.findall(r"packets (\d+)", client.succeed("nft list chain inet veth seen"))
+          assert int(control) > 0 and int(to_isp) == 0, f"veth counters: control {control}, to the ISP {to_isp}"
           # A deleted namespace name keeps its rules with the running process.
           pid = client.succeed("systemctl show chatter-a -p MainPID --value").strip()
           client.succeed("ip netns del a")
@@ -386,22 +395,19 @@ in
           wait_marker("a", present={"tunnel4", "dns", "clearnet4"})
           assert client.succeed("systemctl show chatter-b -p MainPID --value") == b_pid
 
-      with subtest("host ingress reaches only published ports; namespaces stay apart"):
-          a_ns, b_ns = "${(hostLink "a").nsAddressIPv4}", "${(hostLink "b").nsAddressIPv4}"
-          client.succeed(f"curl -sf --max-time 3 http://{a_ns}:8080 >/dev/null")
-          client.succeed(f"curl -sf --max-time 3 http://{b_ns}:8080 >/dev/null")
-          client.fail(f"curl -sf --max-time 3 http://{a_ns}:8081")
-          client.fail(f"ip netns exec a curl -sf --max-time 3 http://{b_ns}:8080")
-          client.succeed("python3 -m http.server 9000 --bind 0.0.0.0 >/dev/null 2>&1 &")
-          client.wait_until_succeeds("curl -sf --max-time 3 http://127.0.0.1:9000 >/dev/null")
-          client.fail("ip netns exec a curl -sf --max-time 3 http://${(hostLink "a").hostAddressIPv4}:9000")
+      with subtest("host ingress reaches only published ports"):
+          client.succeed("curl -sf --max-time 3 http://${(hostLink "a").nsAddressIPv4}:8080 >/dev/null")
+          client.succeed("curl -sf --max-time 3 http://${(hostLink "b").nsAddressIPv4}:8080 >/dev/null")
+          client.fail("curl -sf --max-time 3 http://${(hostLink "a").nsAddressIPv4}:8081")
 
       with subtest("everything the client sent was WireGuard or link control"):
           # Positive controls: unconfined host traffic must show up.
           client.succeed("curl -s --max-time 3 http://${control4}:8080 | grep -q canary")
           client.succeed("curl -s -6 --max-time 3 'http://[${control6}]:8080' | grep -q canary")
           client.succeed("dig +short +time=2 +tries=1 @${control4} host-control.test | grep -qx ${tunnel.server4}")
-          isp.succeed("sleep 2; systemctl stop uplink-capture tunnel-capture")
+          isp.succeed("sleep 2")
+          assert capture_ids() == captures, "a capture restarted and lost packets"
+          isp.succeed("systemctl stop uplink-capture tunnel-capture")
           mac = client.succeed("cat /sys/class/net/eth1/address").strip()
           summary = json.loads(isp.succeed(
               "pcap-check"

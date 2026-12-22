@@ -33,8 +33,9 @@ modules = [
 ```
 
 In the copied example, replace the interface address, peer public key, endpoint,
-and DNS address with values from your provider. Keep the endpoint as a literal
-IP address. Do not paste private keys into Nix expressions or tracked files.
+and DNS address with values from your provider's WireGuard file, as described in
+[Set up a namespace](../common-deployments/#translate-the-provider-configuration).
+Do not paste private keys into Nix expressions or tracked files.
 
 The example uses broad tunnel egress for changing torrent peer addresses and
 strict service hardening. A destination allowlist is useful for an application
@@ -70,14 +71,11 @@ Keep both files owned by root with mode `0600`. These files survive reboot. Incl
 private backup plan. On hosts with ephemeral `/var/lib`, put this directory on persistent storage.
 The example declares the directories but never creates or overwrites your secrets.
 
-Use quoted string paths. A Nix path literal can copy a key into the world-readable store. The module
-rejects inline keys and store-backed key paths by default in both profiles. The compatibility option
-`wireguard.allowInsecureKeyMaterial` is rejected by `highAssurance`.
-
-NixOS Transmission uses a privileged preparation command to merge the root-owned RPC credentials
-into its private settings file. This trusted preparation runs separately from the application
-process. The doctor reports it as a privileged lifecycle command. Keep the script supplied by the
-upstream module under your configuration's control.
+NixOS Transmission uses a privileged (`+`) preparation command to merge the root-owned RPC
+credentials into its private settings file. It runs separately from the application process. The
+example acknowledges it with `vpn.allowPrivilegedCommands = true`, so evaluation does not warn; the
+doctor still lists it as an exception. Keep the script supplied by the upstream module under your
+configuration's control.
 
 To rotate a key, install the replacement with the same ownership and permissions, then restart
 `wireguard-wg-downloads.service`. To rotate RPC credentials, edit the JSON and restart
@@ -153,10 +151,3 @@ A separate stop followed by a start does not automatically start every previousl
 stopped application. Start `transmission.service` explicitly in that case.
 
 After the first successful activation, reboot and repeat the doctor and Web UI checks.
-
-The VM test for this recipe checks startup, persistent credentials across reboot, authenticated
-RPC through
-the local proxy, process namespace attachment, DNS, writable storage, and a
-managed WireGuard restart. It uses disposable test secrets. A separate application privacy VM
-transfers a locally seeded
-torrent and exercises libc DNS, tunnel outage, and recovery. Neither test contacts a commercial VPN.

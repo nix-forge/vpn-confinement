@@ -5,6 +5,11 @@ import { defineConfig } from "astro/config";
 export default defineConfig({
   site: "https://nix-forge.github.io",
   base: "/vpn-confinement/",
+  // Pages merged into the setup guide.
+  redirects: {
+    "/guides/reverse-proxy": "/vpn-confinement/guides/common-deployments/",
+    "/guides/advanced-tuning": "/vpn-confinement/guides/common-deployments/",
+  },
   integrations: [
     starlight({
       title: "vpn-confinement",
@@ -29,14 +34,15 @@ export default defineConfig({
           label: "Getting Started",
           items: [
             { label: "Overview", slug: "index" },
-            { label: "Transmission setup", slug: "guides/transmission" },
+            { label: "Set up a namespace", slug: "guides/common-deployments" },
+            { label: "Transmission recipe", slug: "guides/transmission" },
+            { label: "Troubleshooting", slug: "guides/troubleshooting" },
             { label: "Diagnostics", slug: "guides/diagnostics" },
-            { label: "Common Deployments", slug: "guides/common-deployments" },
-            { label: "Reverse Proxy", slug: "guides/reverse-proxy" },
             {
               label: "Choosing Profiles",
               slug: "guides/security-profile-decision-matrix",
             },
+            { label: "Upgrading", slug: "guides/upgrading" },
           ],
         },
         {
@@ -49,7 +55,6 @@ export default defineConfig({
         {
           label: "Advanced",
           items: [
-            { label: "Advanced Tuning", slug: "guides/advanced-tuning" },
             { label: "Performance", slug: "guides/performance" },
             {
               label: "Security Exceptions",

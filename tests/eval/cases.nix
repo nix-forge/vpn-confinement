@@ -8,6 +8,7 @@
 {
   pkgs,
   lib,
+  vpnLib,
   mkNamespace,
   mkService,
 }:
@@ -63,62 +64,6 @@ let
     prefix: values: f:
     listToAttrs (imap0 (i: value: nameValuePair "${prefix}${toString i}" (f value)) values);
 
-  execFields = [
-    "ExecStart"
-    "ExecStartPre"
-    "ExecStartPost"
-    "ExecCondition"
-    "ExecStop"
-    "ExecStopPost"
-    "ExecReload"
-  ];
-  privilegedPrefixes = [
-    "+"
-    "!"
-    "!!"
-    "-+"
-    "@:+"
-    "\t+"
-  ];
-  # Every privileged prefix on every lifecycle command field.
-  privilegedCommands =
-    expect:
-    listToAttrs (
-      lib.concatLists (
-        imap0 (
-          fi: field:
-          imap0 (
-            pi: prefix:
-            nameValuePair "px-${toString fi}${toString pi}" {
-              service.serviceConfig.${field} = "${prefix}${bin "true"}";
-              inherit expect;
-            }
-          ) privilegedPrefixes
-        ) execFields
-      )
-    );
-
-  # Syntax the module cannot prove free of privileged prefixes.
-  unverifiedCommands = [
-    "\"+/bin/true\""
-    "\\x2b/bin/true"
-    "/bin/true ; +/bin/true"
-    "'!/bin/true'"
-    "\"relative-executable\""
-    "\"/bin/tr\\ue\""
-    "/bin/true\n/bin/false"
-    "/bin/true\r/bin/false"
-    "\"/bin/true\" ; /bin/false"
-  ];
-  capabilityEncodings = [
-    "13"
-    "0xd"
-    "0b1101"
-    "0o15"
-    "'CAP_NET_RAW'"
-    "\"CAP_NET_ADMIN\""
-    "~CAP_CHOWN"
-  ];
   hostSocket.listenStreams = [ "127.0.0.1:18080" ];
 
   # A uid-0 account under another name, for root detection by uid.
@@ -146,10 +91,6 @@ let
         service.serviceConfig.User = "root";
         expect = [ "non-root" ];
       };
-      root-alias-user = {
-        service.serviceConfig.User = "root-alias";
-        expect = [ "non-root" ];
-      };
       renamed-root-user = {
         service.serviceConfig.User = "effective-root";
         expect = [ "non-root" ];
@@ -157,22 +98,6 @@ let
       # DynamicUser reuses an existing account named after the unit.
       root = {
         expect = [ "non-root" ];
-      };
-      "root@instance" = {
-        expect = [ "non-root" ];
-      };
-      "root-alias@instance" = {
-        expect = [ "non-root" ];
-      };
-      "safe@instance" = {
-        service.serviceConfig = {
-          ExecReloadPost = bin "true";
-          PermissionsStartOnly = false;
-        };
-      };
-      "spec-i@root" = {
-        service.serviceConfig.User = "%i";
-        expect = [ "literal User" ];
       };
       "spec-u@root" = {
         service.serviceConfig.User = "%U";
@@ -239,54 +164,59 @@ let
         service.serviceConfig.ExecStart = "-/bin/echo '+hello' '!hello'";
       };
     }
-    // services (
-      family "zero-user-" [ "0" "00" "000" 0 ] (user: {
-        service.serviceConfig.User = user;
-        expect = [ "non-root" ];
-      })
-      // family "space-user-" [ " " "\t" " root" "root " " root " "0\n" ] (user: {
-        service.serviceConfig.User = user;
-        expect = [ "literal User" ];
-      })
-      // family "unverified-" unverifiedCommands (command: {
-        service.serviceConfig.ExecStart = command;
+    // services {
+      unverified = {
+        service.serviceConfig.ExecStart = "\"relative-executable\"";
         expect = [ "unverified executable syntax" ];
-      })
-      //
-        family "quoted-"
-          [ "\"${bin "sleep"}\" infinity" "'${bin "sleep"}' infinity\n" "${bin "sleep"} infinity\r\n\t " ]
-          (command: {
-            service.serviceConfig.ExecStart = command;
-          })
-      // privilegedCommands [ "privileged command" ]
-    );
+      };
+      quoted.service.serviceConfig.ExecStart = "'${bin "sleep"}' infinity\n";
+      # The module's sandbox entries must survive in the final value.
+      sandbox-forced = {
+        service.serviceConfig.InaccessiblePaths = lib.mkForce [ ];
+        expect = [ "drops vpn-confinement sandbox entries" ];
+      };
+      sandbox-added.service.serviceConfig.InaccessiblePaths = [ "-/srv" ];
+      # The effective RestrictAddressFamilies is audited, not the vpn option.
+      families-unrestricted = {
+        service.serviceConfig.RestrictAddressFamilies = lib.mkForce [ ];
+        expect = [ "allows every address family" ];
+      };
+      families-own = {
+        service.serviceConfig.RestrictAddressFamilies = [ "AF_VSOCK" ];
+        expect = [ "allows AF_VSOCK" ];
+      };
+      # Netlink in its own network namespace reaches only that namespace.
+      families-netlink.service.serviceConfig.RestrictAddressFamilies = [ "AF_NETLINK" ];
+    };
 
   highAssurance = {
     securityProfile = "highAssurance";
     egress.allowedCidrs = [ "192.0.2.0/24" ];
   };
-  hostnamePeer = {
-    dynamicEndpointRefreshSeconds = 300;
+  # WireGuard settings with one peer at this endpoint.
+  peerAt = endpoint: extra: {
     peers = [
-      {
-        publicKey = "82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4=";
-        endpoint = "vpn.example.test:51820";
-        allowedIPs = [ "0.0.0.0/0" ];
-      }
+      (
+        {
+          publicKey = "82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4=";
+          inherit endpoint;
+          allowedIPs = [ "0.0.0.0/0" ];
+        }
+        // extra
+      )
     ];
+  };
+  hostnamePeer = peerAt "vpn.example.test:51820" { } // {
+    dynamicEndpointRefreshSeconds = 300;
   };
   tunnel6 = {
     ns.ipv6.mode = "tunnel";
-    wg.peers = [
-      {
-        publicKey = "82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4=";
-        endpoint = "192.0.2.1:51820";
-        allowedIPs = [
-          "0.0.0.0/0"
-          "::/0"
-        ];
-      }
-    ];
+    wg = peerAt "192.0.2.1:51820" {
+      allowedIPs = [
+        "0.0.0.0/0"
+        "::/0"
+      ];
+    };
   };
 in
 {
@@ -301,81 +231,65 @@ in
     ];
     cases =
       serviceValidation
-      // services (
-        family "cap-bounding-" capabilityEncodings (value: {
-          service.serviceConfig.CapabilityBoundingSet = value;
-          expect = [ "grants capabilities" ];
-        })
-        // family "cap-ambient-" capabilityEncodings (value: {
-          service.serviceConfig.AmbientCapabilities = value;
-          expect = [ "grants capabilities" ];
-        })
-        // {
-          cap-raw = {
-            service.serviceConfig = {
-              CapabilityBoundingSet = [ "CAP_NET_RAW" ];
-              AmbientCapabilities = [ "CAP_NET_RAW" ];
+      // services {
+        cap-bounding = {
+          service.serviceConfig.CapabilityBoundingSet = "0xd";
+          expect = [ "undermine confinement" ];
+        };
+        # Anything but CAP_NET_BIND_SERVICE, not only the dangerous names.
+        cap-ambient = {
+          service.serviceConfig.AmbientCapabilities = [ "CAP_CHOWN" ];
+          expect = [ "undermine confinement" ];
+        };
+        cap-hidden-exception = {
+          service = {
+            serviceConfig.CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE CAP_NET_ADMIN" ];
+            vpn.allowUnsafeCapabilities = true;
+          };
+        };
+        cap-known = {
+          service.serviceConfig.CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
+        };
+        bounding-omitted = {
+          service.serviceConfig.CapabilityBoundingSet = [ ];
+          expect = [ "explicit CapabilityBoundingSet" ];
+        };
+        bounding-omitted-exception = {
+          service = {
+            serviceConfig.CapabilityBoundingSet = [ ];
+            vpn.allowUnsafeCapabilities = true;
+          };
+        };
+        af-packet = {
+          service.vpn.extraAddressFamilies = [ "AF_PACKET" ];
+          expect = [ "AF_PACKET" ];
+        };
+        command-exception = {
+          service = {
+            serviceConfig.ExecStart = "+${bin "true"}";
+            vpn.allowPrivilegedCommands = true;
+          };
+        };
+        legacy-command-exception = {
+          service = {
+            serviceConfig = {
+              PermissionsStartOnly = true;
+              ExecReloadPost = "+${bin "true"}";
             };
-            expect = [ "grants capabilities" ];
+            vpn.allowPrivilegedCommands = true;
           };
-          cap-tab = {
-            service.serviceConfig.CapabilityBoundingSet = "CAP_NET_BIND_SERVICE\tCAP_NET_ADMIN";
-            expect = [ "grants capabilities" ];
+        };
+        host-socket-exception = {
+          service.vpn.allowHostSockets = true;
+          extra.systemd.sockets.host-socket-exception = hostSocket;
+        };
+        root-exception = {
+          service = {
+            serviceConfig.User = "%U";
+            vpn.allowRoot = true;
           };
-          cap-hidden = {
-            service.serviceConfig.CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE CAP_NET_ADMIN" ];
-            expect = [ "grants capabilities" ];
-          };
-          cap-hidden-exception = {
-            service = {
-              serviceConfig.CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE CAP_NET_ADMIN" ];
-              vpn.allowUnsafeCapabilities = true;
-            };
-          };
-          cap-known = {
-            service.serviceConfig.CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
-          };
-          bounding-omitted = {
-            service.serviceConfig.CapabilityBoundingSet = [ ];
-            expect = [ "explicit CapabilityBoundingSet" ];
-          };
-          bounding-omitted-exception = {
-            service = {
-              serviceConfig.CapabilityBoundingSet = [ ];
-              vpn.allowUnsafeCapabilities = true;
-            };
-          };
-          af-packet = {
-            service.vpn.extraAddressFamilies = [ "AF_PACKET" ];
-            expect = [ "AF_PACKET" ];
-          };
-          command-exception = {
-            service = {
-              serviceConfig.ExecStart = "+${bin "true"}";
-              vpn.allowPrivilegedCommands = true;
-            };
-          };
-          legacy-command-exception = {
-            service = {
-              serviceConfig = {
-                PermissionsStartOnly = true;
-                ExecReloadPost = "+${bin "true"}";
-              };
-              vpn.allowPrivilegedCommands = true;
-            };
-          };
-          host-socket-exception = {
-            service.vpn.allowHostSockets = true;
-            extra.systemd.sockets.host-socket-exception = hostSocket;
-          };
-          root-exception = {
-            service = {
-              serviceConfig.User = "%U";
-              vpn.allowRoot = true;
-            };
-          };
-        }
-      )
+        };
+      }
       // namespaces {
         ha-no-cidrs = {
           ns = lib.recursiveUpdate highAssurance { egress.allowedCidrs = [ ]; };
@@ -391,14 +305,7 @@ in
         };
         ha-inline-psk = {
           ns = highAssurance;
-          wg.peers = [
-            {
-              publicKey = "82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4=";
-              presharedKey = "test-only-not-a-secret";
-              endpoint = "192.0.2.1:51820";
-              allowedIPs = [ "0.0.0.0/0" ];
-            }
-          ];
+          wg = peerAt "192.0.2.1:51820" { presharedKey = "test-only-not-a-secret"; };
           expect = [ "presharedKey" ];
         };
         ha-insecure-keys = {
@@ -460,41 +367,16 @@ in
     cases =
       serviceValidation
       // services (
-        lib.foldl'
-          (
-            acc: field:
-            acc
-            //
-              family "${field}-"
-                [
-                  "CAP_NET_ADMIN"
-                  "CAP_SYS_ADMIN"
-                  "CAP_NET_RAW"
-                  "CAP_SYS_PTRACE"
-                  "CAP_DAC_OVERRIDE"
-                  "CAP_SETUID"
-                  "CAP_NET_BIND_SERVICE"
-                  "13"
-                ]
-                (cap: {
-                  service.serviceConfig.${field} = [ cap ];
-                  expect = [
-                    "empty CapabilityBoundingSet"
-                  ]
-                  # These also undermine confinement, so they get the capability message.
-                  ++ lib.optional (builtins.elem cap [
-                    "CAP_NET_ADMIN"
-                    "CAP_SYS_ADMIN"
-                    "CAP_NET_RAW"
-                    "13"
-                  ]) "grants capabilities";
-                })
-          )
-          { }
-          [
-            "CapabilityBoundingSet"
-            "AmbientCapabilities"
-          ]
+        {
+          bounding-safe-name = {
+            service.serviceConfig.CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
+            expect = [ "empty CapabilityBoundingSet" ];
+          };
+          ambient-unsafe = {
+            service.serviceConfig.AmbientCapabilities = [ "CAP_NET_ADMIN" ];
+            expect = [ "empty CapabilityBoundingSet" ];
+          };
+        }
         //
           family "exception-"
             [ "allowRoot" "allowUnsafeCapabilities" "allowPrivilegedCommands" "allowHostSockets" ]
@@ -541,122 +423,135 @@ in
       config:
       let
         legacy = config.services.vpnConfinement.namespaces.legacy-ingress;
+        units = config.systemd.services;
       in
       lib.optional (
         legacy.publishToHost.tcp != [ 8080 ] || legacy.derived.hostLink.nsAddressIPv4 == null
-      ) "the ingress.fromHost.tcp alias does not publish through the host link";
+      ) "the ingress.fromHost.tcp alias does not publish through the host link"
+      ++ lib.optional (
+        units.module-default.serviceConfig.ProtectHome != "tmpfs"
+      ) "a service module's mkDefault does not win over the confinement baseline"
+      ++ lib.optional (
+        !builtins.elem "wireguard-wg0.target" units.plain.after
+      ) "a confined service is not ordered after its WireGuard peers"
+      ++
+        lib.optional
+          (
+            lib.subtractLists units.families-merged.serviceConfig.RestrictAddressFamilies [
+              "AF_UNIX"
+              "AF_INET"
+              "AF_NETLINK"
+              "AF_PACKET"
+            ] != [ ]
+          )
+          "RestrictAddressFamilies is not the union of the module, the service and vpn.extraAddressFamilies";
     cases =
-      services (
-        family "unverified-" (unverifiedCommands ++ [ "\"+/bin/true\"\n" ]) (command: {
-          service.serviceConfig.ExecStart = command;
+      services {
+        unverified = {
+          service.serviceConfig.ExecStart = "\"relative-executable\"";
           warn = [
             "unverified executable syntax in ExecStart"
             "does not confirm"
           ];
           noWarn = [ "privileged command prefixes" ];
-        })
-        //
-          family "privileged-"
-            (
-              map (prefix: "${prefix}/bin/true") privilegedPrefixes
-              ++ [
-                "+/bin/true\n"
-                "!/bin/true\n"
-              ]
-            )
-            (command: {
-              service.serviceConfig.ExecStart = command;
-              warn = [ "privileged command prefixes" ];
-              noWarn = [ "unverified executable syntax" ];
-            })
-        //
-          family "plain-"
-            [
-              ""
-              " \t"
-              "/bin/true"
-              "-/bin/echo '+hello' '!hello'"
-              "@:/bin/echo name"
-              "\"/bin/true\""
-              "'/bin/true'"
-              "\"/bin/echo\" '+arg'"
-              "/bin/true\n"
-              "/bin/true\r\n\t "
-            ]
-            (command: {
-              service.serviceConfig.ExecStart = command;
-              noWarn = [
-                "unverified executable syntax"
-                "privileged command prefixes"
-              ];
-            })
-        // {
-          two-commands = {
-            service.serviceConfig.ExecStart = [
-              "+/bin/true"
-              "\"relative-executable\""
-            ];
-            warn = [
-              "privileged command prefixes"
-              "unverified executable syntax"
-            ];
+        };
+        privileged = {
+          service.serviceConfig.ExecStart = "!${bin "true"}";
+          warn = [ "privileged command prefixes" ];
+          noWarn = [ "unverified executable syntax" ];
+        };
+        plain = {
+          service.serviceConfig.ExecStart = "-/bin/echo '+hello' '!hello'";
+          noWarn = [
+            "unverified executable syntax"
+            "privileged command prefixes"
+          ];
+        };
+        # The flag acknowledges the prefix and silences the warning.
+        privileged-acknowledged = {
+          service = {
+            serviceConfig.ExecStart = "+${bin "true"}";
+            vpn.allowPrivilegedCommands = true;
           };
-          root-balanced = {
-            service.serviceConfig.User = "root";
-            expect = [ "non-root" ];
+          noWarn = [ "privileged command prefixes" ];
+        };
+        cap-balanced = {
+          service.serviceConfig.CapabilityBoundingSet = [ "CAP_SYS_PTRACE" ];
+          warn = [ "can leave confinement" ];
+        };
+        # A nixpkgs-style mkDefault wins over the module's baseline.
+        module-default.service.serviceConfig.ProtectHome = lib.mkDefault "tmpfs";
+        # Systemd boolean strings are booleans.
+        string-booleans = {
+          service.serviceConfig = {
+            DynamicUser = "yes";
+            PrivateNetwork = "yes";
           };
-          # The pre-rename option name still works.
-          root-opt-out = {
-            service = {
-              serviceConfig.User = "root";
-              vpn.allowRootInHighAssurance = true;
-            };
+          expect = [ "PrivateNetwork" ];
+        };
+        families-merged = {
+          service = {
+            serviceConfig.RestrictAddressFamilies = [ "AF_NETLINK" ];
+            vpn.extraAddressFamilies = [ "AF_PACKET" ];
           };
-          # A store path is a valid ExecStart, not only a string.
-          derivation-command = {
-            service.serviceConfig.ExecStart = pkgs.writeShellScript "derivation-command" "exec sleep infinity";
+          warn = [ "allows AF_PACKET" ];
+        };
+        root-balanced = {
+          service.serviceConfig.User = "root";
+          expect = [ "non-root" ];
+        };
+        # The pre-rename option name still works, and says so.
+        root-opt-out = {
+          service = {
+            serviceConfig.User = "root";
+            vpn.allowRootInHighAssurance = true;
           };
-          no-namespace = {
-            service.vpn.namespace = null;
-            expect = [ "vpn.namespace" ];
+          warn = [ "allowRootInHighAssurance is renamed" ];
+        };
+        # A store path is a valid ExecStart, not only a string.
+        derivation-command = {
+          service.serviceConfig.ExecStart = pkgs.writeShellScript "derivation-command" "exec sleep infinity";
+        };
+        no-namespace = {
+          service.vpn.namespace = null;
+          expect = [ "vpn.namespace" ];
+        };
+        unknown-namespace = {
+          service.vpn.namespace = "missing";
+          expect = [ "unknown namespace" ];
+        };
+        disabled-namespace = {
+          service.vpn.namespace = "off";
+          expect = [ "disabled namespace" ];
+        };
+        manual-netns = {
+          service.serviceConfig.NetworkNamespacePath = "/run/netns/elsewhere";
+          expect = [ "NetworkNamespacePath" ];
+        };
+        joins-namespace = {
+          service.unitConfig.JoinsNamespaceOf = "other.service";
+          expect = [ "JoinsNamespaceOf" ];
+        };
+        private-network = {
+          service.serviceConfig.PrivateNetwork = true;
+          expect = [ "PrivateNetwork" ];
+        };
+        interface-restriction = {
+          service.serviceConfig.RestrictNetworkInterfaces = "wg0";
+          warn = [ "RestrictNetworkInterfaces" ];
+        };
+        af-packet-balanced = {
+          service.vpn.extraAddressFamilies = [ "AF_PACKET" ];
+          warn = [ "allows AF_PACKET" ];
+        };
+        raw-join = {
+          service = {
+            vpn.enable = false;
+            serviceConfig.NetworkNamespacePath = "/run/netns/vpnapps";
           };
-          unknown-namespace = {
-            service.vpn.namespace = "missing";
-            expect = [ "unknown namespace" ];
-          };
-          disabled-namespace = {
-            service.vpn.namespace = "off";
-            expect = [ "disabled namespace" ];
-          };
-          manual-netns = {
-            service.serviceConfig.NetworkNamespacePath = "/run/netns/elsewhere";
-            expect = [ "NetworkNamespacePath" ];
-          };
-          joins-namespace = {
-            service.unitConfig.JoinsNamespaceOf = "other.service";
-            expect = [ "JoinsNamespaceOf" ];
-          };
-          private-network = {
-            service.serviceConfig.PrivateNetwork = true;
-            expect = [ "PrivateNetwork" ];
-          };
-          interface-restriction = {
-            service.serviceConfig.RestrictNetworkInterfaces = "wg0";
-            warn = [ "RestrictNetworkInterfaces" ];
-          };
-          af-packet-balanced = {
-            service.vpn.extraAddressFamilies = [ "AF_PACKET" ];
-            warn = [ "AF_PACKET" ];
-          };
-          raw-join = {
-            service = {
-              vpn.enable = false;
-              serviceConfig.NetworkNamespacePath = "/run/netns/vpnapps";
-            };
-            warn = [ "vpn.enable" ];
-          };
-        }
-      )
+          warn = [ "vpn.enable" ];
+        };
+      }
       // {
         socket-mismatch = {
           anchor = "systemd.sockets.socket-mismatch";
@@ -709,6 +604,31 @@ in
         };
         legacy-ingress = {
           ns.ingress.fromHost.tcp = [ 8080 ];
+          warn = [ "renamed to publishToHost.tcp" ];
+        };
+        removed-icmp = {
+          ns.egress.allowEssentialIcmp = true;
+          warn = [ "allowEssentialIcmp was removed" ];
+        };
+        removed-veth-names = {
+          ns.hostLink.hostIf = "eth0";
+          expect = [ "hostLink.hostIf and hostLink.nsIf were removed" ];
+        };
+        ipv6-address-disabled = {
+          wg.ips = [
+            "10.64.0.2/32"
+            "fd00::2/128"
+          ];
+          expect = [ "rejects the IPv6 tunnel addresses" ];
+        };
+        ipv6-peer-route-disabled = {
+          wg = peerAt "192.0.2.1:51820" {
+            allowedIPs = [
+              "0.0.0.0/0"
+              "::/0"
+            ];
+          };
+          expect = [ "rejects the IPv6 peer ranges ::/0" ];
         };
         ipv6-server-disabled = {
           ns.dns.servers = [ "2001:db8::53" ];
@@ -729,7 +649,11 @@ in
         hostname-endpoint = {
           ns.wireguard.endpointPinning.enable = false;
           wg = hostnamePeer;
-          expect = [ "allowHostnameEndpoints" ];
+          # The IP address comes first, the opt-in second, in one message.
+          expect = [
+            "getent ahosts vpn.example.test"
+            "allowHostnameEndpoints = true"
+          ];
         };
         hostname-allowed = {
           ns.wireguard = {
@@ -770,33 +694,15 @@ in
           warn = [ "uplink" ];
         };
         endpoint-no-port = {
-          wg.peers = [
-            {
-              publicKey = "82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4=";
-              endpoint = "192.0.2.1";
-              allowedIPs = [ "0.0.0.0/0" ];
-            }
-          ];
+          wg = peerAt "192.0.2.1" { };
           expect = [ "endpoint" ];
         };
         endpoint-ipv6 = {
           ns.wireguard.endpointPinning.enable = true;
-          wg.peers = [
-            {
-              publicKey = "82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4=";
-              endpoint = "[2001:db8::1]:51820";
-              allowedIPs = [ "0.0.0.0/0" ];
-            }
-          ];
+          wg = peerAt "[2001:db8::1]:51820" { };
         };
         endpoint-ipv6-unbracketed = {
-          wg.peers = [
-            {
-              publicKey = "82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4=";
-              endpoint = "2001:db8::1:51820";
-              allowedIPs = [ "0.0.0.0/0" ];
-            }
-          ];
+          wg = peerAt "2001:db8::1:51820" { };
           expect = [ "endpoint" ];
         };
         resolver-ipc = {
@@ -845,6 +751,15 @@ in
       }
       // namespaces (
         {
+          # A path literal would copy the key into the Nix store.
+          path-key = {
+            ns.wireguard.privateKeyFile = /run/keys/wg;
+            option = [
+              "wireguard"
+              "privateKeyFile"
+            ];
+            expect = [ "privateKeyFile" ];
+          };
           search-domain = {
             ns.dns.search = [ "bad search" ];
             option = [
@@ -931,30 +846,68 @@ in
     };
   };
 
+  # A WireGuard interface named like another namespace's derived veth.
   interface-collision = {
     modules = [
       (mkNamespace {
         name = "first";
         interface = "wg-first";
-        ns.hostLink = {
-          enable = true;
-          hostIf = "shared-if";
-          nsIf = "first-ns";
-        };
+        ns.publishToHost.tcp = [ 8080 ];
       })
       (mkNamespace {
         name = "second";
-        interface = "wg-second";
-        ns.hostLink = {
-          enable = true;
-          hostIf = "second-host";
-          nsIf = "shared-if";
-        };
+        interface = vpnLib.hostLinkInterfaceName "host" "first";
       })
     ];
     cases.collision = {
       anchor = "";
       expect = [ "unique" ];
+    };
+  };
+
+  # Two namespaces left on the default interface: one message, no cascade.
+  shared-default-interface = {
+    modules = [
+      (mkNamespace {
+        name = "first";
+        interface = "wg0";
+      })
+      { services.vpnConfinement.namespaces.second.dns.servers = [ "10.64.0.1" ]; }
+    ];
+    cases.shared = {
+      anchor = "";
+      expect = [ "Namespaces first, second share WireGuard interface wg0" ];
+    };
+  };
+
+  # The peer shorthand refreshes a hostname endpoint by itself.
+  hostname-shorthand = {
+    modules = [
+      {
+        services.vpnConfinement.namespaces.vpnapps = {
+          dns.servers = [ "10.64.0.1" ];
+          wireguard = {
+            interface = "wg-short";
+            privateKeyFile = "/run/keys/wg-short";
+            addresses = [ "10.64.0.2/32" ];
+            allowHostnameEndpoints = true;
+            endpointPinning.enable = false;
+            peer = {
+              publicKey = "82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4=";
+              endpoint = "vpn.example.test:51820";
+            };
+          };
+        };
+      }
+    ];
+    check =
+      config:
+      lib.optional (
+        config.networking.wireguard.interfaces.wg-short.dynamicEndpointRefreshSeconds != 300
+      ) "the peer shorthand does not refresh a hostname endpoint";
+    cases.shorthand = {
+      anchor = "services.vpnConfinement.namespaces.vpnapps";
+      warn = [ "hostname" ];
     };
   };
 

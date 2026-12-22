@@ -4,6 +4,6 @@
     ./namespace.nix
     ./units.nix
     ./assertions.nix
-    ./diagnostics.nix
+    ./doctor.nix
   ];
 }

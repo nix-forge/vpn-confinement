@@ -9,8 +9,11 @@ let
 
   set = values: "{ ${lib.concatMapStringsSep ", " toString (lib.unique values)} }";
   lines = values: concatStringsSep "\n    " (builtins.filter (line: line != "") values);
+  # add then delete clears an existing table on every kernel (destroy
+  # needs Linux 6.3).
   table = name: body: ''
-    destroy table inet ${name}
+    add table inet ${name}
+    delete table inet ${name}
     table inet ${name} {
       ${body}
     }
@@ -45,15 +48,9 @@ let
         else
           optional (cidrs.ipv4 != [ ]) "${out} ip daddr @allowed_ipv4 ${match} accept"
           ++ optional (cidrs.ipv6 != [ ]) "${out} ip6 daddr @allowed_ipv6 ${match} accept";
+      # ICMP errors for allowed flows are related and accepted above.
       egress =
-        optionals (ns.egress.allowEssentialIcmp && allowedCidrs != [ ]) (
-          optional (cidrs.ipv4 != [ ])
-            "${out} ip daddr @allowed_ipv4 icmp type { destination-unreachable, time-exceeded, parameter-problem } accept"
-          ++
-            optional (cidrs.ipv6 != [ ])
-              "${out} ip6 daddr @allowed_ipv6 icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept"
-        )
-        ++ optionals (allowedTcpPorts != [ ]) (toAllowed "tcp dport ${set allowedTcpPorts}")
+        optionals (allowedTcpPorts != [ ]) (toAllowed "tcp dport ${set allowedTcpPorts}")
         ++ optionals (allowedUdpPorts != [ ]) (toAllowed "udp dport ${set allowedUdpPorts}")
         ++ optionals (allowedCidrs != [ ] && allowedTcpPorts == [ ] && allowedUdpPorts == [ ]) (
           toAllowed ""
@@ -102,17 +99,14 @@ let
             ++
               optional (link.enable && published != [ ])
                 ''oifname "${link.nsInterface}" ip daddr ${link.hostAddressIPv4} tcp sport ${set published} ct direction reply ct state established accept''
-            ++ optionals strictDns (
-              optional (
-                dns.ipv4 != [ ]
-              ) "${out} ip daddr ${set dns.ipv4} meta l4proto { tcp, udp } th dport 53 accept"
-              ++ optional (
-                ipv6 && dns.ipv6 != [ ]
-              ) "${out} ip6 daddr ${set dns.ipv6} meta l4proto { tcp, udp } th dport 53 accept"
-              ++ [
-                "${out} meta l4proto { tcp, udp } th dport { 53, 853, 5353, 5355 } drop"
-              ]
-            )
+            # The configured resolvers stay reachable in every mode.
+            ++ optional (
+              dns.ipv4 != [ ]
+            ) "${out} ip daddr ${set dns.ipv4} meta l4proto { tcp, udp } th dport 53 accept"
+            ++ optional (
+              ipv6 && dns.ipv6 != [ ]
+            ) "${out} ip6 daddr ${set dns.ipv6} meta l4proto { tcp, udp } th dport 53 accept"
+            ++ optional strictDns "${out} meta l4proto { tcp, udp } th dport { 53, 853, 5353, 5355 } drop"
             ++ (if allowList then egress else [ "${out} accept" ])
           )}
         }

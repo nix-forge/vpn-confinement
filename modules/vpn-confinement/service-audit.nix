@@ -100,6 +100,21 @@ let
     else
       "${name}${lib.optionalString (boolean accept) "@"}.service";
 
+  capabilities =
+    serviceConfig:
+    lib.unique (
+      map (lib.replaceStrings [ "\"" "'" ] [ "" "" ]) (
+        systemdWords (serviceConfig.CapabilityBoundingSet or "")
+        ++ systemdWords (serviceConfig.AmbientCapabilities or [ ])
+      )
+    );
+  # Capabilities that can leave confinement: tracing or signalling host
+  # processes, changing identity, raw or administrative network access,
+  # kernel code and bypassing file permissions.
+  dangerousCapabilities = map (name: "CAP_${name}") (
+    lib.splitString " " "BPF DAC_OVERRIDE DAC_READ_SEARCH NET_ADMIN NET_RAW PERFMON SETGID SETUID SYS_ADMIN SYS_MODULE SYS_PTRACE SYS_RAWIO"
+  );
+
   serviceMatches =
     name: service: target:
     target == "${name}.service"
@@ -108,7 +123,7 @@ let
     || (lib.hasInfix "@" name && target == "${builtins.head (lib.splitString "@" name)}@.service");
 in
 {
-  inherit systemdWords socketTarget;
+  inherit systemdWords socketTarget boolean;
 
   privilegedCommandPhases = phasesWith privilegedCommand;
 
@@ -171,25 +186,28 @@ in
       ++ builtins.filter (unit: !known unit) explicit
     );
 
+  # Capability names from CapabilityBoundingSet and AmbientCapabilities.
+  inherit capabilities;
+
+  # Balanced profile: capabilities that can leave confinement, and
+  # numeric, inverted or escaped forms that the audit cannot read.
   unsafeCapabilities =
     serviceConfig:
-    builtins.any
-      (
-        cap:
-        builtins.elem cap [
-          "CAP_NET_ADMIN"
-          "CAP_SYS_ADMIN"
-          "CAP_NET_RAW"
-        ]
-        # Numeric, inverted and escaped forms require an explicit exception.
-        || builtins.match "CAP_[A-Z0-9_]+" cap == null
-      )
-      (
-        map (lib.replaceStrings [ "\"" "'" ] [ "" "" ]) (
-          systemdWords (serviceConfig.CapabilityBoundingSet or "")
-          ++ systemdWords (serviceConfig.AmbientCapabilities or [ ])
-        )
-      );
+    builtins.any (
+      cap: builtins.elem cap dangerousCapabilities || builtins.match "CAP_[A-Z0-9_]+" cap == null
+    ) (capabilities serviceConfig);
+
+  # The effective RestrictAddressFamilies. An empty value or a ~deny list
+  # leaves every family available.
+  addressFamilies =
+    serviceConfig:
+    let
+      words = systemdWords (serviceConfig.RestrictAddressFamilies or [ ]);
+    in
+    {
+      unrestricted = words == [ ] || builtins.any (lib.hasPrefix "~") words;
+      risky = lib.intersectLists (lib.splitString " " "AF_BLUETOOTH AF_PACKET AF_VSOCK") words;
+    };
 
   # Whether the service can run as uid 0. DynamicUser reuses a static account
   # with the unit-derived name when User is absent, so known literal account
@@ -211,7 +229,7 @@ in
         builtins.match "[A-Za-z_][A-Za-z0-9_-]*" implicitUser != null && rootAccount implicitUser;
     in
     if unset then
-      (serviceConfig.DynamicUser or false) != true || implicitRoot
+      !boolean (serviceConfig.DynamicUser or false) || implicitRoot
     else
       user == 0
       || !(builtins.isString user || builtins.isInt user)

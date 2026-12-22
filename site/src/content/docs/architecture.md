@@ -13,10 +13,6 @@ interface in its socket birthplace namespace (the host by default) and moves it
 into `/run/netns/<name>`. The encrypted UDP socket stays in the birthplace. A
 confined service creates ordinary sockets inside the confinement namespace.
 
-The `wireguard.peer` shorthand writes that interface for a single peer, with
-`allowedIPs` derived from `ipv6.mode`. Values are defaults, so a manual
-`networking.wireguard.interfaces.<if>` definition can extend or override them.
-
 Without a host link, the namespace contains loopback and WireGuard. Namespace
 nftables uses default-drop input, output and forward chains. Internet traffic is
 accepted only through the WireGuard interface, subject to DNS and egress policy.
@@ -37,9 +33,10 @@ ports; containers, VMs or tailnet peers routed or NATed through the host cannot.
 The table is created by the namespace unit and removed when it stops.
 
 Host-link subnets are deterministic `/30` blocks in `169.254.0.0/16`, skipping
-`169.254.0.0/24` and `169.254.255.0/24`. Effective addresses and interface names
-are exported read-only under `namespaces.<name>.derived.hostLink`. Host network
-managers are told to leave both veth ends unmanaged.
+`169.254.0.0/24` and `169.254.255.0/24`. Interface names are derived from the
+namespace name. Effective addresses and names are exported read-only under
+`namespaces.<name>.derived.hostLink`. Host network managers are told to leave
+both veth ends unmanaged.
 
 ## Service attachment
 
@@ -60,16 +57,27 @@ The baseline sandbox for every confined service:
   system and home directories;
 - sets `ProtectProc = "invisible"`, hiding other users' processes and their
   `/proc/<pid>/net` views of host addresses;
-- makes the systemd manager sockets, the system bus, networkd, NetworkManager
-  and dhcpcd state inaccessible, so the service cannot read host addresses or
-  ask a host daemon to act for it;
-- limits address families to `AF_UNIX`, `AF_INET` and, when IPv6 is tunnelled,
-  `AF_INET6`.
+- replaces `/run/systemd` with an empty read-only directory and binds back only
+  the journal and notify sockets, the `DynamicUser` user database, the
+  `sd_booted()` marker and the namespace's resolver files, so the service cannot
+  ask the service manager or another systemd daemon to act for it;
+- makes known host daemon sockets inaccessible: the Nix daemon, Avahi,
+  Tailscale, NetworkManager, dhcpcd and, unless `dns.allowHostResolverIPC` is
+  set, the system bus and nscd;
+- adds `AF_UNIX`, `AF_INET` and, when IPv6 is tunnelled, `AF_INET6` to
+  `RestrictAddressFamilies`. Families the service module lists itself and
+  `vpn.extraAddressFamilies` are merged in, and the result is
+  [checked](../guides/security-exceptions/#address-families).
 
+Other host Unix sockets remain reachable through the filesystem; see the
+[threat model](../threat-model/#host-ipc). The remaining baseline settings use a
+priority below `mkDefault`, so a service module's own values win.
 `vpn.hardeningProfile = "strict"` adds kernel, device, namespace and system-call
-restrictions. The module does not set `RestrictNetworkInterfaces`: systemd
-resolves those names in the manager's namespace, where the moved WireGuard
-interface is absent. Namespace nftables is the network enforcement mechanism.
+restrictions.
+
+The module does not set `RestrictNetworkInterfaces`: systemd resolves those names
+in the manager's namespace, where the moved WireGuard interface is absent.
+Namespace nftables is the network enforcement mechanism.
 
 ## DNS
 
@@ -78,13 +86,13 @@ In both DNS modes each service gets a generated `/etc/resolv.conf` and
 inaccessible. Name resolution therefore uses the namespace's configured servers
 through the tunnel.
 
-- `dns.mode = "strict"` (default) allows port 53 only to `dns.servers` and drops
-  other DNS ports (53, 853, 5353, 5355) on the tunnel.
-- `dns.mode = "compat"` removes that tunnel-side restriction, so an application
-  may query other resolvers through the tunnel.
-- `dns.allowHostResolverIPC = true` restores access to the host resolver. Lookups
-  then leave through the host network outside the tunnel, and evaluation emits a
-  warning.
+- `dns.mode = "strict"` (default) allows DNS only to `dns.servers` on port 53 and
+  drops other DNS ports (53, 853, 5353, 5355) on the tunnel.
+- `dns.mode = "compat"` removes the port restriction, so an application may
+  query other resolvers through the tunnel. Egress policy still applies to them;
+  `dns.servers` stay reachable.
+- `dns.allowHostResolverIPC = true` restores host resolver access; see
+  [Security exceptions](../guides/security-exceptions/#dns).
 
 Encrypted DNS to an allowed tunnel destination is a resolver-choice limitation,
 not plaintext DNS leakage to the ISP.
@@ -96,8 +104,9 @@ existing namespace of the same name, creates a fresh one, loads the nftables
 policy in one transaction, and only then adds the host link. If any step fails,
 the namespace is deleted and the unit fails. WireGuard starts after it; confined
 services and sockets use `After` and `BindsTo` on both units, and `PartOf`
-propagates a WireGuard restart to them. Unit names are stable and safe to order
-against.
+propagates a WireGuard restart to them. Services also start after
+`wireguard-<interface>.target`, so peers and routes are in place. Unit names are
+stable and safe to order against.
 
 A configuration change that alters the policy restarts the namespace unit. That
 stops WireGuard and every confined unit, deletes the namespace, and builds a new
@@ -116,21 +125,20 @@ separate stop followed by a start does not revive every stopped application.
 ## Endpoints and pinning
 
 Endpoint pinning is on by default unless `wireguard.allowHostnameEndpoints` is
-set. It restricts the marked, encrypted WireGuard UDP traffic in the birthplace
-namespace to the literal configured endpoints. The pinning unit runs after
-`nftables.service` and is restarted with it. A host ruleset flush on reload would
-still remove the pinning table, so evaluation warns when
-`networking.nftables.flushRuleset` is enabled alongside pinning. Pinning does not
-hide the endpoint or traffic patterns and is no defense against host root.
+set, and needs a literal IP endpoint on every peer. It restricts the marked,
+encrypted WireGuard UDP traffic in the birthplace namespace to the configured
+endpoints. Pinning does not hide the endpoint or traffic patterns and is no
+defense against host root.
 
-With `wireguard.allowHostnameEndpoints`, the NixOS peer units resolve the
-hostname inside the confinement namespace but with the host's `/run`. If nscd is
-running, the lookup goes through the host resolver outside the tunnel, so the
-ISP can see the provider hostname. Without nscd, the lookup fails before the
-tunnel exists and WireGuard does not come up.
+The pinning table and the host-link forward table live in the host ruleset and
+are loaded after `nftables.service`; the pinning unit also restarts with it. A
+ruleset flush on reload still removes them, so evaluation warns when
+`networking.nftables.flushRuleset` is enabled alongside either one.
 
-With a custom `wireguard.socketNamespace` that is another managed namespace,
-WireGuard is ordered after and bound to that namespace's unit.
+Hostname endpoints are resolved by the host resolver, outside the tunnel; see
+[Security exceptions](../guides/security-exceptions/#endpoints). With a
+`wireguard.socketNamespace` that is another managed namespace, WireGuard is
+ordered after and bound to that namespace's unit.
 
 ## Module layout
 
@@ -140,12 +148,4 @@ helpers, `namespace.nix` the namespace, pinning and WireGuard units,
 `nftables.nix` the rendered policy, `units.nix` the service and socket
 integration, `service-audit.nix` command, capability and socket analysis,
 `assertions.nix` cross-option checks, and `doctor.nix` with `doctor.py` the
-diagnostic command.
-
-## Validation
-
-VM checks cover real non-root service traffic, outage and recovery, host-link
-packet capture with a positive control, IPv6, socket activation, custom
-birthplace lifecycle and the Transmission example. They run on x86_64 Linux;
-aarch64 checks evaluate configuration only. See
-[Diagnostics](../guides/diagnostics/) and [Performance](../guides/performance/).
+diagnostic command. The test layout is described in `CONTRIBUTING.md`.

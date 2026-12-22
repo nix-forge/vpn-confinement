@@ -7,7 +7,7 @@ Three independent settings control strictness. Each covers a different axis.
 
 | Setting | Scope | Values | Controls |
 | --- | --- | --- | --- |
-| `securityProfile` | namespace | `balanced` (default), `highAssurance` | Network policy. `highAssurance` requires a destination allowlist (`egress.mode = "allowList"`), literal endpoints, file-based keys and installed peer routes, and rejects host resolver access and hostname endpoints. |
+| `securityProfile` | namespace | `balanced` (default), `highAssurance` | Network policy. `highAssurance` requires `egress.mode = "allowList"` with at least one CIDR, strict DNS, literal endpoints, file-based keys and installed peer routes. It rejects host resolver access, and per-unit risks need an explicit exception instead of a warning. |
 | `servicePolicy` | namespace | `profile` (default), `enforced` | Service privilege validation. `enforced` requires `NoNewPrivileges`, no capabilities, verifiable commands and confined sockets, and rejects every per-unit exception. `profile` leaves these checks to the security profile. |
 | `vpn.hardeningProfile` | unit | `baseline` (default), `strict` | systemd sandbox preset. `strict` is the default under `highAssurance`. It does not change network policy. |
 
@@ -23,8 +23,6 @@ Non-root execution is required in every combination; see
 | Unclear requirements | `balanced` | `profile` | `baseline`, then tighten |
 
 If you cannot maintain a narrow destination allowlist, use `balanced`. A broad
-allowlist such as `0.0.0.0/0` gains nothing from `highAssurance`.
-
-Endpoint pinning (`wireguard.endpointPinning.enable`) is on by default with
-literal endpoints and complements either profile. Host ingress
-(`publishToHost.tcp`) is independent of all three settings.
+allowlist such as `0.0.0.0/0` gains nothing from `highAssurance`. Endpoint
+pinning and host ingress (`publishToHost.tcp`) are independent of all three
+settings.

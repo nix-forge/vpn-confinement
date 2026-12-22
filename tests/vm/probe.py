@@ -2,7 +2,8 @@
 
 Writes <state>/report.json: process credentials, which host IPC endpoints
 connect, whether the host network namespace is visible through /proc, and
-whether the tunnel and its resolver work.
+whether the tunnel and its resolver work. It logs once to stdout and syslog
+and reports readiness, so the test sees the sockets services need still work.
 """
 
 import json
@@ -13,6 +14,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import syslog
 import time
 
 state, tunnel = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -77,6 +79,14 @@ def resolve(name):
         return []
 
 
+def notify_ready():
+    path = os.environ.get("NOTIFY_SOCKET")
+    if path:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.connect("\0" + path[1:] if path.startswith("@") else path)
+            s.sendall(b"READY=1")
+
+
 status = dict(
     line.split(":\t", 1) for line in pathlib.Path("/proc/self/status").read_text().splitlines() if ":\t" in line
 )
@@ -93,14 +103,20 @@ static = {
     "nscd": connects("/run/nscd/socket"),
     "resolvedVarlink": connects("/run/systemd/resolve/io.systemd.Resolve"),
     "systemdRun": systemd_run(),
+    "nixDaemon": connects("/nix/var/nix/daemon-socket/socket"),
+    "systemdReport": pathlib.Path("/run/systemd/report").exists(),
 }
+print("probe-stdout", flush=True)
+syslog.syslog("probe-syslog")
+notify_ready()
 while True:
+    started = time.time()
     report = dict(
         static,
         tunnel=tunnel_http(),
         resolved=resolve("probe.test"),
         resolvConf=pathlib.Path("/etc/resolv.conf").read_text(),
-        time=time.time(),
+        time=started,
     )
     (state / "report.tmp").write_text(json.dumps(report))
     os.replace(state / "report.tmp", state / "report.json")

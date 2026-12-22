@@ -25,6 +25,15 @@ let
       readOnly = true;
       inherit description;
     };
+  # Old option paths. assertions.nix reports their use.
+  removed =
+    type: description:
+    mkOption {
+      type = types.nullOr type;
+      default = null;
+      visible = false;
+      inherit description;
+    };
 
   peerOptions = {
     publicKey = mkOption {
@@ -34,10 +43,14 @@ let
     endpoint = mkOption {
       type = vpnTypes.endpoint;
       example = "192.0.2.1:51820";
-      description = "VPN server endpoint. Use a literal IP unless wireguard.allowHostnameEndpoints is set.";
+      description = ''
+        VPN server endpoint. Use a literal IP. A hostname needs
+        wireguard.allowHostnameEndpoints; the shorthand then re-resolves it
+        every 300 seconds.
+      '';
     };
     presharedKeyFile =
-      option (types.nullOr types.str) null
+      option (types.nullOr vpnTypes.keyFile) null
         "Optional preshared key file outside the Nix store.";
     persistentKeepalive = option (types.nullOr (
       types.ints.between 1 65535
@@ -56,8 +69,6 @@ let
       derivedFwMark = vpnLib.wireguardFwMark config.wireguard.interface;
     in
     {
-      imports = [ (lib.mkRenamedOptionModule [ "ingress" "fromHost" "tcp" ] [ "publishToHost" "tcp" ]) ];
-
       options = {
         enable = bool true "Whether to manage this namespace. Set false to keep a declared namespace inactive.";
 
@@ -88,7 +99,7 @@ let
         wireguard = {
           interface = option vpnTypes.interfaceName "wg0" "WireGuard interface moved into this namespace.";
 
-          privateKeyFile = option (types.nullOr types.str) null ''
+          privateKeyFile = option (types.nullOr vpnTypes.keyFile) null ''
             Managed peer shorthand: private key file outside the Nix store. Used
             when wireguard.peer is set.
           '';
@@ -178,6 +189,7 @@ let
           "tunnel"
         ]) "disable" "IPv6 inside the namespace: disabled (fail closed), or routed through the tunnel.";
 
+        ingress.fromHost.tcp = removed (types.listOf types.port) "Renamed to publishToHost.tcp.";
         ingress.fromTunnel = {
           tcp = ports "TCP ports accepted from the WireGuard interface.";
           udp = ports "UDP ports accepted from the WireGuard interface.";
@@ -198,17 +210,13 @@ let
           allowedCidrs =
             option (types.listOf vpnTypes.cidr) [ ]
               "Destination addresses or CIDRs allowed in allowList mode. Required in highAssurance.";
-          allowEssentialIcmp = bool true "Allow ICMP errors to allowedCidrs in allowList mode.";
+          allowEssentialIcmp = removed types.bool "Removed: related ICMP errors are always accepted.";
         };
 
         hostLink = {
           enable = bool false "Create a veth link between the host and this namespace, even with no published ports.";
-          hostIf =
-            option vpnTypes.interfaceName (vpnLib.hostLinkInterfaceName "host" name)
-              "Host-side veth name.";
-          nsIf =
-            option vpnTypes.interfaceName (vpnLib.hostLinkInterfaceName "ns" name)
-              "Namespace-side veth name.";
+          hostIf = removed types.str "Removed: see derived.hostLink.hostInterface.";
+          nsIf = removed types.str "Removed: see derived.hostLink.nsInterface.";
           subnetIPv4 = option (types.nullOr vpnTypes.ipv4Slash30) null ''
             Host link /30. Null derives a stable subnet from the namespace name
             in 169.254.0.0/16, outside its reserved first and last /24.
@@ -221,8 +229,8 @@ let
             readOnly = true;
             description = "Whether the host link is active.";
           };
-          hostInterface = readOnly types.str "Effective host-side veth name.";
-          nsInterface = readOnly types.str "Effective namespace-side veth name.";
+          hostInterface = readOnly types.str "Host-side veth name, derived from the namespace name.";
+          nsInterface = readOnly types.str "Namespace-side veth name, derived from the namespace name.";
           subnetIPv4 = readOnly types.str "Effective host link /30.";
           hostAddressIPv4 = readOnly types.str "Host-side address of the host link.";
           nsAddressIPv4 = readOnly types.str "Namespace-side address of the host link. Bind published services here.";
@@ -230,13 +238,8 @@ let
       };
 
       config = mkMerge [
-        (mkIf (config.securityProfile == "highAssurance") {
-          dns.mode = mkDefault "strict";
-          dns.allowHostResolverIPC = mkDefault false;
-          egress.mode = mkDefault "allowList";
-          ipv6.mode = mkDefault "disable";
-          wireguard.allowHostnameEndpoints = mkDefault false;
-        })
+        (mkIf (config.securityProfile == "highAssurance") { egress.mode = mkDefault "allowList"; })
+        { publishToHost.tcp = mkIf (config.ingress.fromHost.tcp != null) config.ingress.fromHost.tcp; }
         {
           derived.hostLink =
             let
@@ -245,8 +248,8 @@ let
             in
             {
               enable = hostLinkEnabled;
-              hostInterface = when config.hostLink.hostIf;
-              nsInterface = when config.hostLink.nsIf;
+              hostInterface = when (vpnLib.hostLinkInterfaceName "host" name);
+              nsInterface = when (vpnLib.hostLinkInterfaceName "ns" name);
               subnetIPv4 = when subnet;
               hostAddressIPv4 = when addresses.hostAddressIPv4;
               nsAddressIPv4 = when addresses.nsAddressIPv4;

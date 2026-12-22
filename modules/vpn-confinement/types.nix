@@ -41,6 +41,11 @@ in
     pattern "interfaceName"
       "interface name (1-15 characters of [A-Za-z0-9_.-], alphanumeric at both ends)"
       vpnLib.interfaceNamePattern;
+  # A path literal is not a string: its type error explains the risk.
+  keyFile =
+    string "keyFile"
+      "quoted absolute path (a Nix path literal such as ./wg.key copies the key into the world-readable Nix store)"
+      (lib.hasPrefix "/");
   addressFamily = pattern "addressFamily" "address family name such as AF_NETLINK" "AF_[A-Z0-9]+";
   fwMark = lib.types.ints.between 1 4294967295;
 }

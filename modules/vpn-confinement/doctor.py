@@ -40,6 +40,7 @@ Exit status: 0 no problems, 1 problems found, 2 invalid arguments or not root.
   policyMatchesConfiguration, interfaces {name: {kind, mtu, up}},
   ipv6Disabled (null unless ipv6 mode is disable), routesIPv4, routesIPv6,
   installedPeerCount, handshakeAgesSeconds, wireguardFwMark,
+  hostForwardGuardPresent (null without a host link or namespace),
   endpointPinningTablePresent, endpointPolicyMatchesConfiguration,
   services {name: {unit, processAttached, resolvers}}, sockets, reachability.
 """
@@ -198,6 +199,16 @@ def same_mark(installed, configured):
         return False
 
 
+def drops_forwarding(table, ifname):
+    """Whether a forward-hook chain drops traffic entering and leaving ifname."""
+    items = [e for e in (table or {}).get("nftables", []) if isinstance(e, dict)]
+    hooked = any(isinstance(e.get("chain"), dict) and e["chain"].get("hook") == "forward" for e in items)
+    rules = [e["rule"].get("expr") for e in items if isinstance(e.get("rule"), dict)]
+    return hooked and all(
+        [{"match": {"op": "==", "left": {"meta": {"key": k}}, "right": ifname}}, {"drop": None}] in rules
+        for k in ("iifname", "oifname"))
+
+
 def networks(values):
     return sorted(str(ipaddress.ip_network(v, strict=False)) for v in values if v != "(none)")
 
@@ -314,27 +325,32 @@ def inspect(name, expected):
     if handshakes is not None:
         if not peer_hashes:
             problem("peers", "no WireGuard peers installed", wg_restart)
-        if "peers" in expected and sorted(peer_hashes) != sorted(p["keyHash"] for p in expected["peers"]):
+        if sorted(peer_hashes) != sorted(p["keyHash"] for p in expected["peers"]):
             problem("peers", "installed WireGuard peers do not match configuration", wg_restart)
-        if "peers" in expected:
-            allowed = inside(WG, "show", iface, "allowed-ips", parse=command)
-            try:
-                installed = {
-                    hashlib.sha256(key.encode()).hexdigest(): networks(cidrs)
-                    for key, *cidrs in (line.split() for line in (allowed or "").splitlines())
-                }
-                configured = {p["keyHash"]: networks(p["allowedIPs"]) for p in expected["peers"]}
-                if allowed is None or installed != configured:
-                    problem("peers", "installed WireGuard allowed IPs do not match configuration",
-                            wg_restart)
-            except ValueError:
-                problem("peers", "cannot verify WireGuard allowed IPs", wg_restart)
+        allowed = inside(WG, "show", iface, "allowed-ips", parse=command)
+        try:
+            installed = {
+                hashlib.sha256(key.encode()).hexdigest(): networks(cidrs)
+                for key, *cidrs in (line.split() for line in (allowed or "").splitlines())
+            }
+            configured = {p["keyHash"]: networks(p["allowedIPs"]) for p in expected["peers"]}
+            if allowed is None or installed != configured:
+                problem("peers", "installed WireGuard allowed IPs do not match configuration", wg_restart)
+        except ValueError:
+            problem("peers", "cannot verify WireGuard allowed IPs", wg_restart)
         if expected.get("fwMark") is not None:
             fwmark = inside(WG, "show", iface, "fwmark", parse=command)
             if not same_mark(fwmark, expected["fwMark"]):
                 problem("fwmark", f"{iface} fwmark is {fwmark or 'unreadable'}, endpoint "
                         f"pinning expects {hex(int(str(expected['fwMark']), 0))}",
                         f"leave networking.wireguard.interfaces.{iface}.fwMark unset; {wg_restart}")
+    host, forward_guard = expected.get("host") or {}, None
+    if exists and host.get("forwardTable"):
+        forward_guard = drops_forwarding(json_command(
+            [NFT, "--json", "--stateless", "list", "table", "inet", host["forwardTable"]]), host["interface"])
+        if not forward_guard:
+            problem("hostlink", f"host forward-drop table {host['forwardTable']} is missing or "
+                    f"does not drop forwarding on {host['interface']}", rebuild)
     pin_installed = pin_match = None
     if expected["endpointPinning"]:
         birthplace = expected["socketNamespace"]
@@ -413,6 +429,7 @@ def inspect(name, expected):
         "installedPeerCount": len(peer_hashes),
         "handshakeAgesSeconds": ages,
         "wireguardFwMark": fwmark,
+        "hostForwardGuardPresent": forward_guard,
         "endpointPinningTablePresent": pin_installed,
         "endpointPolicyMatchesConfiguration": pin_match,
         "services": services,
@@ -431,9 +448,12 @@ def render(item):
         f"DNS {c['dns']['mode']}",
         f"IPv6 {c['ipv6']}",
     ]
-    if c.get("hostPorts"):
-        facts.append("host TCP " + ", ".join(map(str, c["hostPorts"])))
     lines = [f"{item['namespace']}: {verdict}", "  " + "; ".join(facts)]
+    host = c.get("host") or {}
+    if host.get("nsAddressIPv4"):
+        ports = ", ".join(map(str, c.get("hostPorts") or [])) or "none"
+        lines.append(f"  host link: namespace {host['nsAddressIPv4']}, host {host['hostAddressIPv4']}; "
+                     f"published TCP {ports}")
     for p in problems:
         lines += [f"  problem: {p['message']}", f"    fix: {p['hint']}"]
     lines += [f"  warning: {w}" for w in item["warnings"]]

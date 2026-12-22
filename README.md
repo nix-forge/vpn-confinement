@@ -48,17 +48,17 @@ inputs.vpn-confinement.url = "github:nix-forge/vpn-confinement";
 inputs.vpn-confinement.inputs.nixpkgs.follows = "nixpkgs";
 ```
 
-Declare a namespace with your provider's values and select a service:
+Declare a namespace from your provider's WireGuard file and select a service:
 
 ```nix
 services.vpnConfinement.namespaces.vpn = {
   dns.servers = [ "10.64.0.1" ];
   wireguard = {
-    privateKeyFile = "/var/lib/vpn-confinement/wg.key"; # a string, not a Nix path
-    addresses = [ "10.0.0.2/32" ];
+    privateKeyFile = "/var/lib/vpn-confinement/secrets/vpn.key"; # a string, not a Nix path
+    addresses = [ "10.64.0.2/32" ];
     peer = {
       publicKey = "<provider public key>";
-      endpoint = "192.0.2.1:51820";
+      endpoint = "192.0.2.1:51820"; # an IP address, not a hostname
     };
   };
 };
@@ -66,54 +66,41 @@ services.vpnConfinement.namespaces.vpn = {
 systemd.services.my-service.vpn.enable = true;
 ```
 
-Declaring a namespace enables the module. With exactly one namespace,
-`vpn.namespace` defaults to it; with several, set it on each unit. The `peer`
-shorthand writes `networking.wireguard.interfaces.wg0` for a single peer. For
-several peers, configure that interface directly instead. Confined services must
-run as a non-root user.
+Install the private key as a root-owned `0600` file at that path, and run
+confined services as a non-root user. The
+[setup guide](https://nix-forge.github.io/vpn-confinement/guides/common-deployments/)
+maps every provider-file line to an option and covers several namespaces,
+published ports and reverse proxies. The
+[Transmission recipe](https://nix-forge.github.io/vpn-confinement/guides/transmission/)
+is a complete example; [`examples/transmission.nix`](examples/transmission.nix)
+is covered by a VM test.
 
-The [Transmission recipe](https://nix-forge.github.io/vpn-confinement/guides/transmission/)
-is a complete example with persistent secrets and an authenticated local Web UI;
-[`examples/transmission.nix`](examples/transmission.nix) is covered by a VM test.
-
-Inspect a deployment without sending external requests or reading keys:
+Inspect a deployment without sending external requests or reading keys. It
+prints a verdict per namespace and a `fix:` line per problem, and exits `1` when
+it finds one:
 
 ```bash
 sudo vpn-confinement-doctor
-sudo vpn-confinement-doctor vpn --json
 ```
-
-## Which setting does what
-
-| Setting | Scope | Values | Controls |
-| --- | --- | --- | --- |
-| `securityProfile` | namespace | `balanced` (default), `highAssurance` | Network policy. `highAssurance` requires a destination allowlist, literal endpoints and file-based keys, and rejects host resolver access. |
-| `servicePolicy` | namespace | `profile` (default), `enforced` | Service privilege validation. `enforced` requires `NoNewPrivileges`, no capabilities, verifiable commands and confined sockets, and rejects every per-unit exception. |
-| `vpn.hardeningProfile` | unit | `baseline` (default), `strict` | systemd sandbox preset. `strict` is the default under `highAssurance`. It does not change network policy. |
-
-The three settings are independent. A torrent client usually needs `balanced`
-(changing peers) and can still use `servicePolicy = "enforced"` and `strict`.
 
 ## Security and privacy
 
 Namespace routing and nftables prevent clearnet fallback, including during a VPN
-outage or restart. Strict DNS, disabled IPv6, endpoint pinning and rejection of
-keys in the Nix store are defaults. An ISP still sees the VPN connection and
-traffic patterns: this prevents direct traffic leaks, it does not provide
-anonymity. Read the [threat model](site/src/content/docs/threat-model.md) for the
-guarantees and the [security exceptions](site/src/content/docs/guides/security-exceptions.md)
-for options that weaken them.
-
-`publishToHost.tcp` lets host processes reach a port in the namespace over a veth.
-It does not create a localhost listener, reverse proxy or provider port forward.
+outage or restart. Strict DNS, disabled IPv6, endpoint pinning, non-root
+services and rejection of keys in the Nix store are defaults. An ISP still sees
+the VPN connection and traffic patterns: this prevents direct traffic leaks, it
+does not provide anonymity. Read the
+[threat model](site/src/content/docs/threat-model.md),
+[choosing profiles](site/src/content/docs/guides/security-profile-decision-matrix.md)
+and the [security exceptions](site/src/content/docs/guides/security-exceptions.md).
 
 ## Documentation
 
 - [Documentation site](https://nix-forge.github.io/vpn-confinement/)
 - [Options reference](https://nix-forge.github.io/vpn-confinement/reference/options-generated/)
 - [Architecture](site/src/content/docs/architecture.md)
-- [Common deployments](site/src/content/docs/guides/common-deployments.md)
-- [Diagnostics](site/src/content/docs/guides/diagnostics.md)
+- [Troubleshooting](site/src/content/docs/guides/troubleshooting.md)
+- [Upgrading](site/src/content/docs/guides/upgrading.md): changed defaults and renamed options
 
 ## Development
 

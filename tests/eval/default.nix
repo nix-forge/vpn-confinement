@@ -98,6 +98,7 @@ let
       mkNamespace
       mkService
       ;
+    vpnLib = import (module + "/vpn-confinement/lib.nix") { inherit lib; };
   };
   policy = import ./policy.nix { inherit lib mkNamespace mkService; };
 
@@ -202,111 +203,24 @@ let
           "${batchName}: ${
             toString (failed.thrown + warnings.thrown)
           } assertions or warnings threw during evaluation"
-      ++ optionals (batch.accepted or false) (wiringErrors batchName config)
       ++ map (check: "${batchName}: ${check}") ((batch.check or (_: [ ])) config);
 
-  # Unit wiring every accepted configuration must have, whatever its options.
-  wiring =
-    config:
-    let
-      cfg = config.services.vpnConfinement;
-      enabled = lib.filterAttrs (_: ns: ns.enable) cfg.namespaces;
-      units = config.systemd.services;
-      nsOf = unit: if unit.vpn.namespace != null then unit.vpn.namespace else cfg.defaultNamespace;
-      netnsUnit = name: "vpn-confinement-netns@${name}.service";
-      wgUnit = name: "wireguard-${cfg.namespaces.${name}.wireguard.interface}.service";
-      boundTo = unit: dep: builtins.elem dep unit.after && builtins.elem dep unit.bindsTo;
-      confined = lib.filterAttrs (_: unit: unit.enable && unit.vpn.enable);
-
-      unitChecks =
-        kind: pathOf: name: unit:
-        let
-          ns = nsOf unit;
-          where = "systemd.${kind}.${name}";
-          nsCfg = cfg.namespaces.${ns};
-          resolverIsolated = !nsCfg.dns.allowHostResolverIPC;
-          mounts = unit.serviceConfig.BindReadOnlyPaths or [ ];
-          mounted = target: any (entry: lib.hasSuffix ":${target}" entry) mounts;
-          dnsMounts = mounted "/etc/resolv.conf" && mounted "/etc/nsswitch.conf";
-        in
-        optional (pathOf unit != "/run/netns/${ns}") "${where} is not in /run/netns/${ns}"
-        ++ optional (!boundTo unit (netnsUnit ns)) "${where} lacks After+BindsTo on ${netnsUnit ns}"
-        ++ optional (!boundTo unit (wgUnit ns)) "${where} lacks After+BindsTo on ${wgUnit ns}"
-        ++ optional ((unit.unitConfig.JoinsNamespaceOf or [ ]) != [ ]) "${where} sets JoinsNamespaceOf"
-        ++ optionals (kind == "services" && resolverIsolated) (
-          # Both DNS modes keep the namespace resolver files.
-          optional (!dnsMounts) "${where} lacks the namespace resolver mounts"
-        )
-        ++ optionals (kind == "services" && unit.vpn.restrictBind) (
-          let
-            allow = unit.serviceConfig.SocketBindAllow or [ ];
-            declared =
-              map (port: "tcp:${toString port}") (nsCfg.publishToHost.tcp ++ nsCfg.ingress.fromTunnel.tcp)
-              ++ map (port: "udp:${toString port}") nsCfg.ingress.fromTunnel.udp;
-          in
-          optional (
-            !builtins.elem "any" (unit.serviceConfig.SocketBindDeny or [ ])
-          ) "${where} restrictBind does not deny unlisted binds"
-          ++
-            optional (lib.sort lib.lessThan (lib.unique allow) != lib.sort lib.lessThan (lib.unique declared))
-              "${where} restrictBind allows ${builtins.toJSON allow}, declared ingress is ${builtins.toJSON declared}"
-        );
-
-      namespaceChecks =
-        name: ns:
-        let
-          wg = ns.wireguard.interface;
-          wgService = units."wireguard-${wg}";
-          pinUnit = "vpn-confinement-endpoint-pinning@${name}.service";
-          pin = units."vpn-confinement-endpoint-pinning@${name}";
-          birthplace = ns.wireguard.socketNamespace;
-          managedBirthplace =
-            birthplace != null && birthplace != "init" && builtins.hasAttr birthplace enabled;
-        in
-        optional (
-          !boundTo wgService (netnsUnit name)
-        ) "wireguard-${wg} lacks After+BindsTo on ${netnsUnit name}"
-        ++ optional (
-          config.networking.wireguard.interfaces.${wg}.interfaceNamespace != name
-        ) "networking.wireguard.interfaces.${wg}.interfaceNamespace is not ${name}"
-        ++ optionals ns.wireguard.endpointPinning.enable (
-          optional (!boundTo wgService pinUnit) "wireguard-${wg} lacks After+BindsTo on ${pinUnit}"
-          ++ optional (
-            birthplace != null
-            && birthplace != "init"
-            && (pin.serviceConfig.NetworkNamespacePath or null) != "/run/netns/${birthplace}"
-          ) "${pinUnit} does not run in socket namespace ${birthplace}"
-          ++ optional (
-            managedBirthplace && !boundTo pin (netnsUnit birthplace)
-          ) "${pinUnit} lacks After+BindsTo on ${netnsUnit birthplace}"
-        )
-        ++ optional (
-          managedBirthplace && !boundTo wgService (netnsUnit birthplace)
-        ) "wireguard-${wg} lacks After+BindsTo on ${netnsUnit birthplace}";
-    in
-    lib.flatten [
-      (mapAttrsToList (unitChecks "services" (unit: unit.serviceConfig.NetworkNamespacePath or null)) (
-        confined units
-      ))
-      (mapAttrsToList (unitChecks "sockets" (unit: unit.socketConfig.NetworkNamespacePath or null)) (
-        confined config.systemd.sockets
-      ))
-      (mapAttrsToList namespaceChecks enabled)
-    ];
-
-  wiringErrors = batchName: config: map (message: "${batchName}: wiring: ${message}") (wiring config);
-
   policyConfig = evalConfig policy.batch.modules;
-  results = lib.flatten (
-    mapAttrsToList runBatch (
-      cases
-      // {
-        policy-matrix = policy.batch // {
-          config = policyConfig;
-        };
-      }
-    )
-  );
+  results =
+    import ./audit.nix {
+      inherit lib;
+      audit = import (module + "/vpn-confinement/service-audit.nix") { inherit lib; };
+    }
+    ++ lib.flatten (
+      mapAttrsToList runBatch (
+        cases
+        // {
+          policy-matrix = policy.batch // {
+            config = policyConfig;
+          };
+        }
+      )
+    );
 
   policyManifest = pkgs.writeText "vpn-confinement-policy-matrix.json" (
     builtins.toJSON (policy.manifest policyConfig)
@@ -338,9 +252,9 @@ pkgs.runCommand "vpn-confinement-eval"
     sys.exit(1 if failures else 0)
     PY
 
-    # Firewall invariants over the option matrix, then a kernel syntax and
-    # semantics check of each rendered policy in a throwaway network namespace.
-    python3 ${./check_policy.py} ${policyManifest} || status=1
+    # Firewall invariants over the option matrix, read back from the kernel
+    # in a throwaway user and network namespace.
+    unshare --user --map-root-user --net python3 ${./check_policy.py} ${policyManifest} || status=1
 
     # The installed diagnostics command must be complete and runnable.
     program=${lib.getExe doctor}
