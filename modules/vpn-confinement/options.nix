@@ -1,298 +1,286 @@
-{ lib, ... }:
+{ lib, config, ... }:
 let
   inherit (lib)
-    mkEnableOption
-    mkOption
+    literalExpression
     mkDefault
     mkIf
     mkMerge
+    mkOption
     types
     ;
   vpnLib = import ./lib.nix { inherit lib; };
+  vpnTypes = import ./types.nix { inherit lib; };
+  cfg = config.services.vpnConfinement;
+  enabledNames = lib.attrNames (lib.filterAttrs (_: ns: ns.enable) cfg.namespaces);
+
+  option =
+    type: default: description:
+    mkOption { inherit type default description; };
+  bool = option types.bool;
+  ports = description: option (types.listOf types.port) [ ] description;
+  readOnly =
+    type: description:
+    mkOption {
+      type = types.nullOr type;
+      readOnly = true;
+      inherit description;
+    };
+
+  peerOptions = {
+    publicKey = mkOption {
+      type = types.singleLineStr;
+      description = "Base64 public key of the VPN server.";
+    };
+    endpoint = mkOption {
+      type = vpnTypes.endpoint;
+      example = "192.0.2.1:51820";
+      description = "VPN server endpoint. Use a literal IP unless wireguard.allowHostnameEndpoints is set.";
+    };
+    presharedKeyFile =
+      option (types.nullOr types.str) null
+        "Optional preshared key file outside the Nix store.";
+    persistentKeepalive = option (types.nullOr (
+      types.ints.between 1 65535
+    )) null "Optional keepalive interval in seconds.";
+  };
+
+  namespaceModule =
+    { name, config, ... }:
+    let
+      hostLinkEnabled = config.hostLink.enable || config.publishToHost.tcp != [ ];
+      subnet =
+        if config.hostLink.subnetIPv4 != null then
+          config.hostLink.subnetIPv4
+        else
+          vpnLib.autoHostLinkSubnet name;
+      derivedFwMark = vpnLib.wireguardFwMark config.wireguard.interface;
+    in
+    {
+      imports = [ (lib.mkRenamedOptionModule [ "ingress" "fromHost" "tcp" ] [ "publishToHost" "tcp" ]) ];
+
+      options = {
+        enable = bool true "Whether to manage this namespace. Set false to keep a declared namespace inactive.";
+
+        securityProfile =
+          option
+            (types.enum [
+              "balanced"
+              "highAssurance"
+            ])
+            "balanced"
+            ''Namespace preset. "highAssurance" turns weaker compatibility paths into evaluation failures and requires a destination allowlist.'';
+
+        servicePolicy =
+          option
+            (types.enum [
+              "profile"
+              "enforced"
+            ])
+            "profile"
+            ''
+              Service privilege validation, independent of tunnel destination policy.
+              "profile" applies the checks of securityProfile. "enforced" additionally
+              requires NoNewPrivileges, empty capability sets, verified lifecycle
+              command syntax and verified socket confinement, and rejects every
+              per-service exception flag. Every profile requires non-root services.
+            '';
+
+        wireguard = {
+          interface = option vpnTypes.interfaceName "wg0" "WireGuard interface moved into this namespace.";
+
+          privateKeyFile = option (types.nullOr types.str) null ''
+            Managed peer shorthand: private key file outside the Nix store. Used
+            when wireguard.peer is set.
+          '';
+          addresses = option (types.listOf vpnTypes.cidr) [ ] ''
+            Managed peer shorthand: tunnel addresses with prefix, such as
+            10.64.0.2/32. Used when wireguard.peer is set.
+          '';
+          mtu =
+            option (types.nullOr types.ints.positive) null
+              "Managed peer shorthand: optional interface MTU.";
+          peer = option (types.nullOr (types.submodule { options = peerOptions; })) null ''
+            Managed single-peer shorthand. When set, the module defines
+            networking.wireguard.interfaces.<interface> from privateKeyFile,
+            addresses, mtu and this peer, routing 0.0.0.0/0 (and ::/0 when
+            ipv6.mode = "tunnel") through it. Define networking.wireguard
+            directly for several peers or other settings.
+          '';
+
+          allowInsecureKeyMaterial = bool false ''
+            Compatibility exception for inline or Nix-store WireGuard keys.
+            Rejected in highAssurance. Prefer root-owned key files.
+          '';
+
+          socketNamespace = option (types.nullOr vpnTypes.namespaceName) null ''
+            Advanced: namespace in which the WireGuard UDP socket is created.
+            Null or "init" keeps it in the host namespace.
+          '';
+
+          allowHostnameEndpoints = bool false ''
+            Allow hostname:port peer endpoints. nixpkgs resolves them with
+            `wg set` inside the confinement namespace, which normally succeeds
+            only through the host's nscd, so the host resolver sees the
+            provider hostname. Literal IP endpoints are the secure default.
+          '';
+
+          endpointPinning = {
+            enable = mkOption {
+              type = types.bool;
+              default = !config.wireguard.allowHostnameEndpoints;
+              defaultText = literalExpression "!wireguard.allowHostnameEndpoints";
+              description = ''
+                Restrict the WireGuard outer UDP traffic to the literal peer
+                endpoints with an nftables table in the socket namespace.
+                Requires literal endpoints on every peer.
+              '';
+            };
+            fwMark = mkOption {
+              type = types.nullOr vpnTypes.fwMark;
+              default = derivedFwMark;
+              defaultText = lib.literalMD "derived from `wireguard.interface`";
+              apply = mark: if mark == null then derivedFwMark else mark;
+              description = "Firewall mark that identifies this interface's outer UDP traffic.";
+            };
+          };
+        };
+
+        dns = {
+          mode =
+            option
+              (types.enum [
+                "strict"
+                "compat"
+              ])
+              "strict"
+              ''
+                Tunnel-side DNS policy. "strict" allows port 53 only to dns.servers
+                and drops other DNS ports (53, 853, 5353, 5355) on the tunnel.
+                "compat" lets applications use any DNS server through the tunnel.
+                Both modes give services the namespace resolv.conf and block host
+                resolver IPC; see dns.allowHostResolverIPC.
+              '';
+          servers =
+            option (types.listOf vpnTypes.ip) [ ]
+              "Resolvers reachable through the tunnel, written to the namespace resolv.conf.";
+          search =
+            option (types.listOf vpnTypes.domain) [ ]
+              "Search domains written to the namespace resolv.conf.";
+          allowHostResolverIPC = bool false ''
+            Let services reach host resolver IPC (nscd, systemd-resolved and
+            the system D-Bus). Name lookups are then resolved by the host,
+            outside the tunnel.
+          '';
+        };
+
+        ipv6.mode = option (types.enum [
+          "disable"
+          "tunnel"
+        ]) "disable" "IPv6 inside the namespace: disabled (fail closed), or routed through the tunnel.";
+
+        ingress.fromTunnel = {
+          tcp = ports "TCP ports accepted from the WireGuard interface.";
+          udp = ports "UDP ports accepted from the WireGuard interface.";
+        };
+
+        publishToHost.tcp = ports ''
+          TCP ports that host-local clients may reach at
+          derived.hostLink.nsAddressIPv4. Enables the host link.
+        '';
+
+        egress = {
+          mode = option (types.enum [
+            "allowAllTunnel"
+            "allowList"
+          ]) "allowAllTunnel" "Tunnel egress: everything, or only the allowlist below.";
+          allowedTcpPorts = ports "Destination TCP ports allowed in allowList mode.";
+          allowedUdpPorts = ports "Destination UDP ports allowed in allowList mode.";
+          allowedCidrs =
+            option (types.listOf vpnTypes.cidr) [ ]
+              "Destination addresses or CIDRs allowed in allowList mode. Required in highAssurance.";
+          allowEssentialIcmp = bool true "Allow ICMP errors to allowedCidrs in allowList mode.";
+        };
+
+        hostLink = {
+          enable = bool false "Create a veth link between the host and this namespace, even with no published ports.";
+          hostIf =
+            option vpnTypes.interfaceName (vpnLib.hostLinkInterfaceName "host" name)
+              "Host-side veth name.";
+          nsIf =
+            option vpnTypes.interfaceName (vpnLib.hostLinkInterfaceName "ns" name)
+              "Namespace-side veth name.";
+          subnetIPv4 = option (types.nullOr vpnTypes.ipv4Slash30) null ''
+            Host link /30. Null derives a stable subnet from the namespace name
+            in 169.254.0.0/16, outside its reserved first and last /24.
+          '';
+        };
+
+        derived.hostLink = {
+          enable = mkOption {
+            type = types.bool;
+            readOnly = true;
+            description = "Whether the host link is active.";
+          };
+          hostInterface = readOnly types.str "Effective host-side veth name.";
+          nsInterface = readOnly types.str "Effective namespace-side veth name.";
+          subnetIPv4 = readOnly types.str "Effective host link /30.";
+          hostAddressIPv4 = readOnly types.str "Host-side address of the host link.";
+          nsAddressIPv4 = readOnly types.str "Namespace-side address of the host link. Bind published services here.";
+        };
+      };
+
+      config = mkMerge [
+        (mkIf (config.securityProfile == "highAssurance") {
+          dns.mode = mkDefault "strict";
+          dns.allowHostResolverIPC = mkDefault false;
+          egress.mode = mkDefault "allowList";
+          ipv6.mode = mkDefault "disable";
+          wireguard.allowHostnameEndpoints = mkDefault false;
+        })
+        {
+          derived.hostLink =
+            let
+              when = value: if hostLinkEnabled then value else null;
+              addresses = vpnLib.hostLinkAddresses subnet;
+            in
+            {
+              enable = hostLinkEnabled;
+              hostInterface = when config.hostLink.hostIf;
+              nsInterface = when config.hostLink.nsIf;
+              subnetIPv4 = when subnet;
+              hostAddressIPv4 = when addresses.hostAddressIPv4;
+              nsAddressIPv4 = when addresses.nsAddressIPv4;
+            };
+        }
+      ];
+    };
 in
 {
   options.services.vpnConfinement = {
-    enable = mkEnableOption "VPN confinement for selected systemd services";
+    enable = mkOption {
+      type = types.bool;
+      default = cfg.namespaces != { };
+      defaultText = literalExpression "services.vpnConfinement.namespaces != { }";
+      description = "Whether to confine selected systemd services to per-namespace WireGuard tunnels.";
+    };
 
     defaultNamespace = mkOption {
-      type = types.nullOr types.str;
-      default = null;
-      description = "Optional default namespace name used by vpn-enabled services and sockets when they do not set vpn.namespace.";
+      type = types.nullOr vpnTypes.namespaceName;
+      default = if lib.length enabledNames == 1 then lib.head enabledNames else null;
+      defaultText = lib.literalMD "the only enabled namespace, if exactly one is enabled";
+      description = "Namespace for vpn-enabled services and sockets that do not set vpn.namespace.";
     };
 
     namespaces = mkOption {
-      type = types.attrsOf (
-        types.submodule (
-          { name, config, ... }: {
-            imports = [ (lib.mkAliasOptionModule [ "ingress" "fromHost" "tcp" ] [ "publishToHost" "tcp" ]) ];
-            options = {
-              enable = mkEnableOption "VPN confinement namespace";
-
-              securityProfile = mkOption {
-                type = types.enum [
-                  "balanced"
-                  "highAssurance"
-                ];
-                default = "balanced";
-                description = ''
-                  Opinionated namespace security preset. "highAssurance" turns
-                  weaker compatibility paths into explicit evaluation failures.
-                '';
-              };
-
-              servicePolicy = mkOption {
-                type = types.enum [
-                  "profile"
-                  "enforced"
-                ];
-                default = "profile";
-                description = ''
-                  Service privilege validation, independent of tunnel destination policy.
-                  "profile" preserves securityProfile behavior, including explicit
-                  highAssurance exceptions. "enforced" requires non-root services,
-                  NoNewPrivileges, empty capability sets, verified lifecycle command syntax,
-                  and verified socket confinement. It rejects all service exception
-                  flags and works with balanced and allowAllTunnel. Selecting
-                  "profile" never disables highAssurance's existing checks.
-                '';
-              };
-
-              wireguard = {
-                allowInsecureKeyMaterial = mkOption {
-                  type = types.bool;
-                  default = false;
-                  description = "Compatibility exception for inline or Nix-store WireGuard keys. Rejected in highAssurance. Prefer root-owned persistent key files or a runtime secret manager.";
-                };
-                interface = mkOption {
-                  type = types.str;
-                  default = "wg0";
-                  description = "WireGuard interface name managed for this confinement namespace.";
-                };
-
-                socketNamespace = mkOption {
-                  type = types.nullOr types.str;
-                  default = null;
-                  description = ''
-                    Advanced WireGuard UDP socket birthplace namespace. Leave this
-                    unset for the default path, or use "init" when the socket must
-                    stay in the host namespace.
-                  '';
-                };
-
-                allowHostnameEndpoints = mkOption {
-                  type = types.bool;
-                  default = false;
-                  description = ''
-                    Advanced compatibility opt-in for hostname:port WireGuard
-                    peer endpoints. Literal IP endpoints remain the secure
-                    default.
-                  '';
-                };
-
-                endpointPinning = {
-                  enable = mkOption {
-                    type = types.bool;
-                    default = false;
-                    description = ''
-                      Pin WireGuard outer UDP egress to configured literal peer
-                      endpoints using host-side nftables policy in the socket
-                      birthplace namespace path supported by this module.
-                    '';
-                  };
-
-                  fwMark = mkOption {
-                    type = types.nullOr types.ints.unsigned;
-                    default = null;
-                    description = ''
-                      Optional fwMark used to identify WireGuard outer UDP traffic
-                      for endpoint pinning. Null auto-derives a deterministic
-                      non-zero mark from the interface name.
-                    '';
-                  };
-                };
-              };
-
-              dns = {
-                mode = mkOption {
-                  type = types.enum [
-                    "strict"
-                    "compat"
-                  ];
-                  default = "strict";
-                  description = ''
-                    DNS containment mode. "strict" is the secure default; "compat"
-                    weakens resolver containment for workloads that need it.
-                  '';
-                };
-
-                servers = mkOption {
-                  type = types.listOf types.str;
-                  default = [ ];
-                  description = "Allowed DNS resolver IPs used to generate namespace-local resolv.conf in strict mode.";
-                };
-
-                search = mkOption {
-                  type = types.listOf types.str;
-                  default = [ ];
-                  description = "DNS search suffixes written to generated resolver config; values must be valid domain-style suffixes.";
-                };
-
-                allowHostResolverIPC = mkOption {
-                  type = types.bool;
-                  default = false;
-                  description = ''
-                    Allow strict-mode services to reach host resolver helper IPC such
-                    as nscd or system D-Bus. This weakens DNS containment.
-                  '';
-                };
-              };
-
-              ipv6.mode = mkOption {
-                type = types.enum [
-                  "disable"
-                  "tunnel"
-                ];
-                default = "disable";
-                description = "IPv6 policy inside this namespace: fail-closed disable, or tunnel when WireGuard IPv6 routes are configured.";
-              };
-
-              ingress = {
-                fromTunnel.tcp = mkOption {
-                  type = types.listOf types.port;
-                  default = [ ];
-                  description = "TCP listener ports accepted from the WireGuard interface into the namespace.";
-                };
-
-                fromTunnel.udp = mkOption {
-                  type = types.listOf types.port;
-                  default = [ ];
-                  description = "UDP listener ports accepted from the WireGuard interface into the namespace.";
-                };
-              };
-
-              publishToHost.tcp = mkOption {
-                type = types.listOf types.port;
-                default = [ ];
-                description = ''
-                  Simplified host publish abstraction for namespace services.
-                  The legacy ingress.fromHost.tcp name is an alias. Non-empty values
-                  automatically enable effective host-link wiring.
-                '';
-              };
-
-              egress = {
-                mode = mkOption {
-                  type = types.enum [
-                    "allowAllTunnel"
-                    "allowList"
-                  ];
-                  default = "allowAllTunnel";
-                  description = "Tunnel egress policy: allow all tunnel traffic or only explicit allowlist rules.";
-                };
-
-                allowedTcpPorts = mkOption {
-                  type = types.listOf types.port;
-                  default = [ ];
-                  description = "Allowed TCP destination ports for allowList mode.";
-                };
-
-                allowedUdpPorts = mkOption {
-                  type = types.listOf types.port;
-                  default = [ ];
-                  description = "Allowed UDP destination ports for allowList mode.";
-                };
-
-                allowedCidrs = mkOption {
-                  type = types.listOf types.str;
-                  default = [ ];
-                  description = "Allowed destination CIDRs (or literal IPs) for allowList mode. Required in highAssurance.";
-                };
-
-                allowEssentialIcmp = mkOption {
-                  type = types.bool;
-                  default = true;
-                  description = "Allow narrow ICMP/ICMPv6 error traffic for allowList tunnel egress when allowedCidrs are configured.";
-                };
-              };
-
-              hostLink = {
-                enable = mkOption {
-                  type = types.bool;
-                  default = false;
-                  description = "Enable host-to-namespace veth link for controlled host ingress use cases.";
-                };
-
-                hostIf = mkOption {
-                  type = types.str;
-                  default = vpnLib.deriveHostLinkInterfaceName "host" name;
-                  description = "Host-side veth interface name for hostLink mode.";
-                };
-
-                nsIf = mkOption {
-                  type = types.str;
-                  default = vpnLib.deriveHostLinkInterfaceName "ns" name;
-                  description = "Namespace-side veth interface name for hostLink mode.";
-                };
-
-                subnetIPv4 = mkOption {
-                  type = types.nullOr types.str;
-                  default = null;
-                  description = "Optional hostLink /30 subnet base. Null auto-allocates a deterministic subnet from 169.254.0.0/16.";
-                };
-              };
-
-              derived.hostLink = {
-                subnetIPv4 = mkOption {
-                  type = types.nullOr types.str;
-                  readOnly = true;
-                  description = "Computed effective hostLink subnet (/30) for this namespace.";
-                };
-
-                hostAddressIPv4 = mkOption {
-                  type = types.nullOr types.str;
-                  readOnly = true;
-                  description = "Computed host-side IPv4 address for the effective hostLink subnet.";
-                };
-
-                nsAddressIPv4 = mkOption {
-                  type = types.nullOr types.str;
-                  readOnly = true;
-                  description = "Computed namespace-side IPv4 address for the effective hostLink subnet.";
-                };
-              };
-            };
-
-            config =
-              let
-                policy = vpnLib.effectiveNamespace name config;
-                withEffectiveHostLink = policy.withHostLink;
-                derivedSubnet = policy.hostLink.subnetIPv4;
-                derivedPair = policy.hostLink;
-              in
-              mkMerge [
-                (mkIf (config.securityProfile == "highAssurance") {
-                  dns.mode = mkDefault "strict";
-                  dns.allowHostResolverIPC = mkDefault false;
-                  egress.mode = mkDefault "allowList";
-                  ipv6.mode = mkDefault "disable";
-                  wireguard.allowHostnameEndpoints = mkDefault false;
-                })
-                {
-                  derived.hostLink = {
-                    subnetIPv4 = if withEffectiveHostLink then derivedSubnet else null;
-                    hostAddressIPv4 =
-                      if withEffectiveHostLink && derivedPair != null then derivedPair.hostAddressIPv4 else null;
-                    nsAddressIPv4 =
-                      if withEffectiveHostLink && derivedPair != null then derivedPair.nsAddressIPv4 else null;
-                  };
-                }
-              ];
-          }
-        )
-      );
+      type = types.attrsOf (types.submodule namespaceModule);
       default = { };
-      description = "Namespace-scoped confinement policies keyed by namespace name.";
+      description = ''
+        Confinement namespaces keyed by name. Each gets a network namespace
+        (unit vpn-confinement-netns@<name>), a default-drop nftables policy and
+        a WireGuard interface. Changing the policy restarts the namespace unit,
+        which rebuilds the namespace and restarts its WireGuard interface and
+        services.
+      '';
     };
   };
-
 }

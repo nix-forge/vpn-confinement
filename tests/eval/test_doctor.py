@@ -24,28 +24,6 @@ class DoctorTests(unittest.TestCase):
             with self.subTest(item=item):
                 self.assertIsNone(doctor.normalized_policy({"nftables": [item]}))
 
-    def test_text_output_reports_enforced_service_policy(self):
-        configured = {
-            "interface": "wg0", "dns": {"mode": "strict"}, "ipv6": "disable",
-            "hostPorts": [], "servicePolicy": "enforced",
-        }
-        report = {
-            "namespace": "vpnapps", "configured": configured,
-            "defaultDropChainsPresent": True, "policyMatchesConfiguration": True,
-            "installedPeerCount": 1, "handshakeAgesSeconds": [],
-            "services": {}, "issues": [], "warnings": [],
-        }
-        output = io.StringIO()
-        with (
-            patch.object(doctor.sys, "argv", ["vpn-confinement-doctor"]),
-            patch.object(doctor.os, "geteuid", return_value=0),
-            patch.object(doctor.Path, "read_text", return_value=json.dumps({"namespaces": {"vpnapps": configured}})),
-            patch.object(doctor, "inspect", return_value=report),
-            contextlib.redirect_stdout(output),
-        ):
-            self.assertEqual(doctor.main(), 0)
-        self.assertIn("Service policy: enforced", output.getvalue())
-
     def test_policy_comparison_ignores_handles_and_counters_but_not_verdicts(self):
         original = {"nftables": [
             {"metainfo": {"version": "1"}},
@@ -66,48 +44,6 @@ class DoctorTests(unittest.TestCase):
             snapshot.write_text(json.dumps(original))
             self.assertTrue(doctor.policy_matches(original, snapshot))
             self.assertFalse(doctor.policy_matches(changed, snapshot))
-
-    def test_missing_peers_and_routes_are_not_reported_as_ready(self):
-        expected = {"endpointPinning": False, "services": [], "sockets": [], "interface": "wg0"}
-        table = {"nftables": [{"chain": {"name": n, "policy": "drop"}}
-                                for n in ("input", "output", "forward")]}
-        with (
-            patch.object(doctor.Path, "exists", return_value=True),
-            patch.object(doctor, "json_command", side_effect=[[], [], table]),
-            patch.object(doctor, "command", return_value=""),
-        ):
-            report = doctor.inspect("test", expected)
-        self.assertFalse(report["defaultDropChainsPresent"])
-        self.assertFalse(report["policyMatchesConfiguration"])
-        self.assertIn("no WireGuard peers installed", report["issues"])
-        self.assertIn("no usable route through the configured WireGuard interface", report["issues"])
-
-    def test_loaded_host_activation_socket_is_reported(self):
-        expected = {"endpointPinning": False, "services": ["app"], "sockets": [], "interface": "wg0"}
-        def props(unit):
-            if unit == "app.service":
-                return {"NetworkNamespacePath": "/run/netns/test", "MainPID": "0",
-                        "TriggeredBy": "packaged.socket"}
-            return {"NetworkNamespacePath": ""}
-        with (
-            patch.object(doctor.Path, "exists", return_value=False),
-            patch.object(doctor, "properties", side_effect=props),
-        ):
-            report = doctor.inspect("test", expected)
-        self.assertIn("packaged.socket: unexpected or unreadable namespace path", report["issues"])
-
-    def test_changed_allowed_ips_are_reported(self):
-        expected = {"endpointPinning": False, "services": [], "sockets": [], "interface": "wg0",
-                    "peers": [{"keyHash": doctor.hashlib.sha256(b"peer").hexdigest(),
-                                "allowedIPs": ["0.0.0.0/0"]}]}
-        with (
-            patch.object(doctor.Path, "exists", return_value=True),
-            patch.object(doctor, "json_command", side_effect=[[], [], {}]),
-            patch.object(doctor, "command", side_effect=["peer 0", "peer 10.0.0.0/8"]),
-        ):
-            report = doctor.inspect("test", expected)
-        self.assertIn("installed WireGuard allowed IPs do not match configuration", report["issues"])
-        self.assertNotIn("installed WireGuard peers do not match configuration", report["issues"])
 
     def test_policy_rule_order_is_significant(self):
         first = {"nftables": [{"rule": {"chain": "output", "expr": [{verdict: None}]}}
@@ -208,38 +144,192 @@ class DoctorTests(unittest.TestCase):
         with patch.object(doctor, "command", return_value="User=app\nEnvironment=TOKEN=secret\nMainPID=0"):
             self.assertEqual(doctor.properties("app.service"), {"User": "app", "MainPID": "0"})
 
-    def test_missing_namespace_is_not_reported_as_healthy(self):
-        expected = {"endpointPinning": False, "services": [], "sockets": [], "interface": "wg0"}
-        with patch.object(doctor.Path, "exists", return_value=False):
-            report = doctor.inspect("missing", expected)
-        self.assertFalse(report["defaultDropChainsPresent"])
-        self.assertIn("namespace missing", report["issues"])
-        self.assertEqual(report["reachability"], "not probed")
 
-    def test_unexpected_route_is_reported_without_querying_secrets(self):
-        expected = {"endpointPinning": False, "services": [], "sockets": [], "interface": "wg0"}
-        table = {"nftables": [{"chain": {"name": n, "policy": "drop"}} for n in ("input", "output", "forward")]}
+PEER = "peer-public-key="
+CHAINS = {"nftables": [{"chain": {"family": "inet", "table": "vpnc", "name": c, "type": "filter",
+                                  "hook": c, "policy": "drop"}} for c in ("input", "output", "forward")]}
+
+
+def link(name, kind=None, mtu=1420, up=True):
+    item = {"ifname": name, "mtu": mtu, "flags": ["UP"] if up else []}
+    return item | ({"linkinfo": {"info_kind": kind}} if kind else {})
+
+
+class InspectTests(unittest.TestCase):
+    """Run inspect() against a fake host. Keys match substrings of the joined command."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        snapshot = pathlib.Path(directory.name) / "policy.json"
+        snapshot.write_text(json.dumps(CHAINS))
+        self.expected = {
+            "interface": "wg0", "interfaceKind": "wireguard", "mtu": None, "hostLinkInterface": "vn-test",
+            "dns": {"mode": "strict", "servers": ["10.0.0.1"]}, "ipv6": "disable", "hostPorts": [8080],
+            "securityProfile": "balanced", "servicePolicy": "enforced", "endpointPinning": False,
+            "fwMark": None, "policySnapshot": str(snapshot), "services": [], "resolverServices": [],
+            "sockets": [], "peers": [{"keyHash": doctor.hashlib.sha256(PEER.encode()).hexdigest(),
+                                      "allowedIPs": ["0.0.0.0/0"]}],
+        }
+        self.host = {
+            "@systemctl@ show": "ActiveState=active",
+            "inet vpnc": json.dumps(CHAINS),
+            "-d link show": json.dumps([link("lo"), link("wg0", "wireguard"), link("vn-test", "veth")]),
+            "-6 -j route": "[]",
+            "-j route": json.dumps([{"dst": "default", "dev": "wg0"}]),
+            "@cat@": "1\n1\n1\n1\n1",
+            "latest-handshakes": f"{PEER} 0",
+            "allowed-ips": f"{PEER} 0.0.0.0/0",
+            "fwmark": "0x10",
+        }
+
+    def inspect(self, exists=True):
+        def command(args):
+            joined = " ".join(args)
+            return next((v for k, v in self.host.items() if k in joined), None)
         with (
-            patch.object(doctor.Path, "exists", return_value=True),
-            patch.object(doctor, "json_command", side_effect=[[{"dst": "default", "dev": "eth0"}], [], table]),
-            patch.object(doctor, "command", return_value="peer-public-key 0") as command,
+            patch.object(doctor.Path, "exists", return_value=exists),
+            patch.object(doctor.os.path, "isdir", return_value=True),
+            patch.object(doctor, "command", side_effect=command) as calls,
         ):
-            report = doctor.inspect("test", expected)
+            report = doctor.inspect("test", self.expected)
+        self.commands = [" ".join(call.args[0]) for call in calls.call_args_list]
+        return report
+
+    def test_healthy_namespace_has_ok_verdict_and_readable_text(self):
+        report = self.inspect()
+        self.assertEqual(report["problems"], [])
+        self.assertEqual(report["verdict"], "ok")
+        self.assertTrue(report["ipv6Disabled"])
+        text = doctor.render(report)
+        self.assertTrue(text.startswith("test: OK\n"))
+        self.assertIn("service policy enforced", text)
+        self.assertIn("host TCP 8080", text)
+        self.assertIn("handshakes: never", text)
+        for raw in ("True", "False", "None", "["):
+            self.assertNotIn(raw, text)
+
+    def test_problems_carry_a_remediation_hint_in_text(self):
+        self.host["inet vpnc"] = json.dumps({"nftables": CHAINS["nftables"] + [
+            {"rule": {"chain": "output", "expr": [{"accept": None}]}}]})
+        report = self.inspect()
+        self.assertEqual([p["code"] for p in report["problems"]], ["firewall"])
+        self.assertEqual(report["issues"], [report["problems"][0]["message"]])
+        text = doctor.render(report)
+        self.assertTrue(text.startswith("test: 1 problem\n"))
+        self.assertIn("    fix: systemctl restart vpn-confinement-netns@test", text)
+
+    def test_missing_namespace_does_not_cascade(self):
+        self.host["@systemctl@ show"] = "ActiveState=failed"
+        report = self.inspect(exists=False)
+        self.assertFalse(report["defaultDropChainsPresent"])
+        self.assertEqual(report["reachability"], "not probed")
+        self.assertEqual(sorted(p["code"] for p in report["problems"]), ["namespace", "unit", "unit"])
+        self.assertFalse(any("netns exec" in c for c in self.commands))
+
+    def test_unexpected_interfaces_and_kinds_are_reported(self):
+        self.host["-d link show"] = json.dumps([
+            link("lo"), link("wg0", "dummy"), link("vn-test", "veth"), link("eth9", "veth"),
+            link("sit0", "sit", up=False), link("gre0", "gre"), link("bad\x1b[2J", "dummy"),
+        ])
+        report = self.inspect()
+        messages = report["issues"]
+        self.assertIn("unexpected interfaces in namespace: 'bad\\x1b[2J', eth9, gre0", messages)
+        self.assertIn("interface wg0 has kind dummy, expected wireguard", messages)
+        self.host["-d link show"] = json.dumps([link("lo"), link("wg0", "wireguard")])
+        self.assertIn("interface vn-test is missing", self.inspect()["issues"])
+
+    def test_enabled_ipv6_sysctl_is_reported(self):
+        self.host["@cat@"] = "1\n0\n1\n1\n1"
+        report = self.inspect()
+        self.assertFalse(report["ipv6Disabled"])
+        self.assertIn("IPv6 is not disabled on every namespace interface", report["issues"])
+        cat = next(c for c in self.commands if "@cat@" in c)
+        for name in ("all", "default", "lo", "wg0", "vn-test"):
+            self.assertIn(f"/proc/sys/net/ipv6/conf/{name}/disable_ipv6", cat)
+        self.expected["ipv6"] = "tunnel"
+        self.assertIsNone(self.inspect()["ipv6Disabled"])
+
+    def test_fwmark_must_match_the_pinning_mark(self):
+        self.expected["fwMark"] = 16
+        self.assertEqual(self.inspect()["problems"], [])
+        for installed in ("off", "0x11", None):
+            with self.subTest(installed=installed):
+                self.host["fwmark"] = installed
+                self.assertIn("fwmark", [p["code"] for p in self.inspect()["problems"]])
+
+    def test_mtu_is_checked_against_configuration_and_ipv6_minimum(self):
+        self.expected["mtu"] = 1380
+        self.assertIn("wg0 MTU is 1420, configured 1380", self.inspect()["issues"])
+        self.expected |= {"mtu": None, "ipv6": "tunnel"}
+        self.host["-d link show"] = json.dumps([link("lo"), link("wg0", "wireguard", 1200),
+                                                link("vn-test", "veth")])
+        self.assertIn("wg0 MTU 1200 is below the IPv6 minimum of 1280", self.inspect()["issues"])
+
+    def test_missing_peers_and_routes_are_reported(self):
+        self.host |= {"-j route": "[]", "latest-handshakes": "", "allowed-ips": ""}
+        issues = self.inspect()["issues"]
+        self.assertIn("no WireGuard peers installed", issues)
+        self.assertIn("no usable route through the configured WireGuard interface", issues)
+
+    def test_changed_allowed_ips_are_reported(self):
+        self.host["allowed-ips"] = f"{PEER} 10.0.0.0/8"
+        issues = self.inspect()["issues"]
+        self.assertIn("installed WireGuard allowed IPs do not match configuration", issues)
+        self.assertNotIn("installed WireGuard peers do not match configuration", issues)
+
+    def test_unexpected_route_is_reported_without_exposing_keys(self):
+        self.host["-j route"] = json.dumps([{"dst": "default", "dev": "eth0"}, {"dst": "default", "dev": "wg0"}])
+        report = self.inspect()
         self.assertIn("default route does not use the configured WireGuard interface", report["issues"])
         self.assertEqual(report["handshakeAgesSeconds"], [None])
-        self.assertEqual(command.call_args.args[0][-1], "latest-handshakes")
-        self.assertNotIn("peer-public-key", str(report))
+        self.assertNotIn(PEER, json.dumps(report) + doctor.render(report))
+        wg_queries = {c.split()[-1] for c in self.commands if " @wg@ " in c}
+        self.assertEqual(wg_queries, {"latest-handshakes", "allowed-ips"})
 
-    def test_missing_wireguard_interface_is_reported(self):
-        expected = {"endpointPinning": False, "services": [], "sockets": [], "interface": "wg0"}
-        table = {"nftables": [{"chain": {"name": n, "policy": "drop"}} for n in ("input", "output", "forward")]}
+    def test_missing_wireguard_interface_skips_peer_checks(self):
+        self.host |= {"latest-handshakes": None}
+        codes = [p["code"] for p in self.inspect()["problems"]]
+        self.assertIn("wireguard", codes)
+        self.assertNotIn("peers", codes)
+
+    def test_loaded_host_activation_socket_is_reported(self):
+        self.expected["services"] = ["app"]
+        self.host = {"@systemctl@ show app.service": "NetworkNamespacePath=/run/netns/test\n"
+                     "TriggeredBy=packaged.socket",
+                     "@systemctl@ show packaged.socket": "NetworkNamespacePath="} | self.host
+        self.assertIn("packaged.socket: unexpected or unreadable namespace path", self.inspect()["issues"])
+
+    def test_resolvers_are_checked_where_the_module_binds_resolv_conf(self):
+        self.expected["services"] = ["bound", "unbound"]
+        self.host = {"@systemctl@ show bound.service": f"MainPID={os.getpid()}\nNetworkNamespacePath=/run/netns/test",
+                     "@systemctl@ show unbound.service": f"MainPID={os.getpid()}\nNetworkNamespacePath=/run/netns/test",
+                     } | self.host
+        own = os.stat("/proc/self/ns/net")
         with (
-            patch.object(doctor.Path, "exists", return_value=True),
-            patch.object(doctor, "json_command", side_effect=[[], [], table]),
-            patch.object(doctor, "command", return_value=None),
+            patch.object(doctor.Path, "stat", return_value=own),
+            patch.object(doctor, "read_rooted", return_value="nameserver 192.0.2.1\n"),
         ):
-            report = doctor.inspect("test", expected)
-        self.assertIn("WireGuard interface missing or unreadable", report["issues"])
+            self.assertEqual(self.inspect()["issues"], [])
+            self.expected["resolverServices"] = ["bound"]
+            self.assertEqual(self.inspect()["issues"], ["bound: resolver configuration missing or unexpected"])
+
+    def test_main_prints_one_verdict_per_namespace_and_sets_status(self):
+        report = self.inspect()
+        broken = report | {"namespace": "other", "problems": [{"code": "x", "message": "m", "hint": "h"}]}
+        output = io.StringIO()
+        manifest = json.dumps({"namespaces": {"test": self.expected, "other": self.expected}})
+        with (
+            patch.object(doctor.sys, "argv", ["vpn-confinement-doctor"]),
+            patch.object(doctor.os, "geteuid", return_value=0),
+            patch.object(doctor.Path, "read_text", return_value=manifest),
+            patch.object(doctor, "inspect", side_effect=[broken, report]),
+            contextlib.redirect_stdout(output),
+        ):
+            self.assertEqual(doctor.main(), 1)
+        lines = output.getvalue().splitlines()
+        self.assertEqual([line for line in lines if not line.startswith(" ")], ["other: 1 problem", "test: OK"])
+        self.assertNotIn("Reachability", output.getvalue())
 
 
 if __name__ == "__main__":

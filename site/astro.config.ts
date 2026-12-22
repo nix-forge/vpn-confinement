@@ -14,7 +14,7 @@ export default defineConfig({
         src: "./src/assets/logo.png",
         alt: "vpn-confinement",
       },
-      favicon: "/logo-512.png",
+      favicon: "/logo.png",
       social: [
         {
           icon: "github",
@@ -34,7 +34,7 @@ export default defineConfig({
             { label: "Common Deployments", slug: "guides/common-deployments" },
             { label: "Reverse Proxy", slug: "guides/reverse-proxy" },
             {
-              label: "Security Profile Matrix",
+              label: "Choosing Profiles",
               slug: "guides/security-profile-decision-matrix",
             },
           ],

@@ -13,20 +13,11 @@ This is a common deployment pattern:
 
 ```nix
 services.vpnConfinement.namespaces.vpnapps = {
-  enable = true;
-  wireguard.interface = "wg0";
+  # dns and wireguard settings as in Common Deployments
   publishToHost.tcp = [ 8080 ];
-  dns = {
-    mode = "strict";
-    servers = [ "10.64.0.1" ];
-  };
 };
 
-# app service in namespace
-systemd.services.my-app.vpn = {
-  enable = true;
-  namespace = "vpnapps";
-};
+systemd.services.my-app.vpn.enable = true;
 ```
 
 Then use:
@@ -41,6 +32,8 @@ as the upstream target from your host reverse proxy.
   expects.
 - From host, proxy to the derived namespace-side host-link address and published
   port.
+- Run the proxy on the host itself. Traffic forwarded through the host from
+  containers or VMs is dropped before it reaches the namespace.
 
 ## When to pin `hostLink.subnetIPv4`
 

@@ -3,137 +3,102 @@ title: Security Exceptions
 description: Weaker paths and when to use them
 ---
 
-This page groups options that intentionally weaken default guarantees.
+These options weaken a default guarantee. Prefer fixing the application. When
+you need one, set it on the narrowest scope and keep it visible:
+`vpn-confinement-doctor` reports active exceptions.
 
-## DNS containment exceptions
+## DNS
 
-- `dns.mode = "compat"` disables strict DNS containment.
-- `dns.allowHostResolverIPC = true` allows resolver helper IPC paths and weakens
-  strict-mode isolation.
+- `dns.mode = "compat"` removes the tunnel-side DNS rules, so the service may
+  query any resolver through the tunnel. Resolver files and host resolver
+  blocking stay in place; lookups still leave through the tunnel.
+- `dns.allowHostResolverIPC = true` gives the service access to nscd,
+  systemd-resolved and the system bus. glibc then resolves names through the
+  host, on the host network, outside the tunnel. Evaluation emits a warning, and
+  `highAssurance` rejects it.
 
-Use these only when workloads break under strict mode and you cannot fix the
-application behavior.
+## Endpoints
 
-## Endpoint exceptions
+`wireguard.allowHostnameEndpoints = true` accepts a hostname peer endpoint. The
+NixOS peer units resolve it inside the confinement namespace but with the host's
+`/run`, so a running nscd resolves it through the host resolver; the ISP sees the
+provider hostname. Without nscd the lookup fails and the tunnel does not start.
+Endpoint pinning is off by default with this option and cannot be combined with
+it. `highAssurance` rejects it.
 
-- `wireguard.allowHostnameEndpoints = true` allows hostname endpoints and moves
-  endpoint resolution outside strict DNS guarantees.
-- If you need endpoint pinning, use literal endpoints.
+## Host ingress
 
-## Host ingress exceptions
+`publishToHost.tcp` and `hostLink.enable` create a host-to-namespace path for
+admin UIs and reverse proxies. Only processes on the host can use it: forwarded
+or NATed traffic from containers, VMs or tailnets is dropped in the host
+namespace. Raw `hostLink.*` settings are for advanced deployments.
 
-- `publishToHost.tcp` and `hostLink.enable` create host-to-namespace
-  communication paths.
-- This is expected for admin UIs/reverse proxies, but it expands attack surface
-  compared to no host ingress.
+## Root and privileges
 
-`publishToHost.tcp` is the common-path abstraction. Raw `hostLink.*` tuning is
-for advanced deployments only.
+Confined services must run as non-root in every profile. Root with no
+capabilities still owns root-owned files and sockets, such as the systemd
+manager socket, which can start processes outside the namespace.
 
-## High-assurance behavior
+| Per-unit exception | Accepts | `balanced` | `highAssurance` | `servicePolicy = "enforced"` |
+| --- | --- | --- | --- | --- |
+| `vpn.allowRoot` | root user | required for root | required for root | rejected |
+| `vpn.allowUnsafeCapabilities` | `CAP_NET_RAW`, `CAP_NET_ADMIN`, `CAP_SYS_ADMIN` | warning without it | required | rejected |
+| `vpn.allowPrivilegedCommands` | `+`, `!`, `!!` commands, unverifiable syntax, `PermissionsStartOnly` | warning without it | required | rejected |
+| `vpn.allowHostSockets` | activation or inherited sockets not in the same namespace | warning without it | required | rejected |
 
-`securityProfile = "highAssurance"` rejects multiple weaker paths by design.
+`vpn.allowRootInHighAssurance` is a deprecated alias of `vpn.allowRoot`.
 
-- `dns.allowHostResolverIPC = true`
-- `wireguard.allowHostnameEndpoints = true`
-- inline `networking.wireguard.interfaces.<if>.privateKey`
-- inline `networking.wireguard.interfaces.<if>.peers.*.presharedKey`
-- `allowedIPsAsRoutes = false`
+Move privileged setup into a separate trusted unit instead of adding an
+exception. Raw packet access can bypass the namespace firewall on a host link,
+and privilege-prefixed commands skip the mount sandbox.
 
-Use this profile when compatibility trade-offs are acceptable and
-destination-constrained policy is required.
+### What `servicePolicy = "enforced"` checks
 
-## Service validation independent of destinations
+Enforced mode validates service privileges independently of egress mode, so it
+suits `balanced` namespaces with changing peers. It requires:
 
-Set namespace `servicePolicy = "enforced"` to validate service privileges even when
-`balanced` and `egress.mode = "allowAllTunnel"` are needed for changing torrent peers.
-It requires non-root service execution, `NoNewPrivileges = true`, empty effective
-`CapabilityBoundingSet` and `AmbientCapabilities`, verified executable syntax, and
-activation or inherited sockets attached to the same namespace. The four exception
-flags `allowRootInHighAssurance`, `allowUnsafeCapabilities`, `allowPrivilegedCommands`
-and `allowHostSockets` are rejected in this mode, even if the service would otherwise
-pass validation. Remove unused flags rather than leaving misleading exceptions enabled. Set
-`CapabilityBoundingSet = ""` to emit systemd's clearing directive. An empty Nix list
-omits the directive and is rejected; it does not clear systemd's default bounding set.
-Explicit `User` settings must be literal, without whitespace or systemd `%` specifiers.
-Known NixOS accounts with UID 0 and numeric spellings such as `00` are rejected as root.
-This includes known root accounts selected implicitly by `DynamicUser` from a valid
-unit name. systemd can reuse an existing static account instead of allocating a new one,
-as documented in [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#DynamicUser=).
-Checks do not predict hashed unit-derived names or arbitrary runtime NSS account changes.
+- a non-root user. Explicit `User` values must be literal (no whitespace or `%`
+  specifiers); known UID 0 accounts and numeric spellings such as `00` count as
+  root, including a static root account reused by `DynamicUser`;
+- `NoNewPrivileges = true`;
+- empty `CapabilityBoundingSet` and `AmbientCapabilities`. Set
+  `CapabilityBoundingSet = ""`; an empty Nix list omits the directive and is
+  rejected;
+- verifiable commands in every lifecycle phase (`ExecCondition`, start, stop,
+  reload hooks): absolute paths, optionally quoted, with no privilege prefix,
+  escapes, standalone `;` or embedded line breaks. This is not systemd's full
+  parser;
+- activation and inherited sockets attached to the same namespace.
 
-The default `servicePolicy = "profile"` preserves existing behavior. `highAssurance`
-keeps its existing checks and explicit exceptions. `balanced` reports risky settings
-as warnings. Selecting `profile` never disables `highAssurance` checks. Existing
-configurations do not migrate automatically; the doctor reports the configured service
-policy alongside the namespace policy.
+It does not choose DNS, egress or filesystem presets, and cannot inspect runtime
+unit changes, raw `systemd.units`, or what an application does with a reachable
+Unix socket.
 
-High-assurance non-root checks now also reject previously misclassified numeric zero
-identities, known UID 0 aliases, implicit root-account reuse, and identities containing
-whitespace or unit specifiers. High-assurance capability checks reject an empty bounding
-list that would omit the systemd directive. These are validation fixes; the historical
-`allowRootInHighAssurance` and `allowUnsafeCapabilities` exceptions still acknowledge
-those risks in `profile` mode. Use a literal dedicated user and an explicit bounding
-assignment instead of adding exceptions to silence a failure. Balanced compatibility
-behavior is unchanged.
+## Address families
 
-`servicePolicy` does not change DNS, destination filtering or filesystem sandbox
-presets. Select those settings separately. It cannot inspect arbitrary runtime unit
-changes or prove that application-accessible Unix sockets are safe.
+`vpn.extraAddressFamilies` takes `AF_*` names. `AF_VSOCK` and `AF_BLUETOOTH`
+ignore network namespaces, `AF_PACKET` exposes raw packets, and `AF_NETLINK`
+exposes kernel network configuration. They are rejected under `highAssurance`
+and `enforced` and produce a warning under `balanced`.
 
-## Privileges and inherited sockets
+## Units outside the module
 
-In `profile` mode, `highAssurance` rejects `CAP_NET_RAW`, `CAP_NET_ADMIN` and
-`CAP_SYS_ADMIN`, as well as numeric, inverted or otherwise noncanonical capability
-syntax, unless `vpn.allowUnsafeCapabilities` is set. Enforced mode requires empty
-capability sets, including capabilities outside that historical list. Move privileged
-setup into a separate trusted unit. Raw packet access can bypass the namespace IP
-firewall on a host link.
+A unit that sets `NetworkNamespacePath = "/run/netns/<name>"` for a managed
+namespace without `vpn.enable` receives no checks, hardening, DNS files or
+restart binding. Evaluation warns and names the unit. Use `vpn.enable` and
+`vpn.namespace` instead.
 
-Lifecycle validation covers `ExecCondition`, all start/stop hooks, `ExecStart` and
-`ExecReload`. Ordinary absolute executable paths quoted with single or double quotes
-are accepted when their path contains only letters, digits, `_`, `.`, `/` and `-`.
-Trailing whitespace, including line endings from generated NixOS commands, is accepted.
-Ordinary quoted arguments remain supported. The parser still rejects privilege prefixes
-`+`, `!` and `!!`, encoded or escaped executable names, quoted relative executables,
-standalone semicolon command separators and internal line breaks. It does not reproduce
-systemd's full command parser.
+## Key material
 
-Warnings distinguish visible privilege prefixes from executable syntax the checker
-cannot verify. An unverified warning does not establish a confinement bypass. Inspect
-the reported lifecycle phase in the generated unit. Avoid enabling
-`vpn.allowPrivilegedCommands` just to silence a warning. This historical exception is
-available only in `profile` mode; enforced mode rejects it.
-
-`vpn.allowHostSockets` acknowledges activation or inherited sockets that cannot be
-verified in the same VPN namespace, in `profile` mode only. The check includes socket
-activation targets, templates, aliases and the service's `Sockets` setting. A host Unix
-socket can delegate network access to a host process. In enforced mode, attach declared
-sockets to the same VPN namespace or remove them.
+Inline and store-backed WireGuard keys are rejected by default. A legacy
+`balanced` deployment can set `wireguard.allowInsecureKeyMaterial`;
+`highAssurance` rejects it. Use quoted string paths: a Nix path literal copies
+the key into the world-readable store.
 
 ## Composing filesystem defaults
 
-Upstream applies baseline sandbox defaults and a separate strict application preset.
-A consumer that requires a stronger `ProtectSystem` or `ProtectHome` setting can assign
-it explicitly. An adapter applying stronger defaults may use a priority between ordinary
-`mkDefault` at 1000 and this module's strict filesystem settings at 900, such as 950.
-This lets the consumer's stronger default override a conflicting native application
-default while retaining the upstream strict preset. Do not lower all upstream hardening
-priorities or replace entire service configurations. Keep application-specific writable
-paths narrow and test the generated unit and actual service startup.
-
-Inline and store-backed WireGuard keys are rejected in both profiles. A legacy balanced deployment
-can explicitly select `wireguard.allowInsecureKeyMaterial`; `highAssurance` rejects that exception.
-
-Configuration checks cover structured `systemd.sockets` declarations. Raw units from
-`systemd.units`, packaged units, and later runtime changes require deployment review.
-The doctor also inspects systemd's loaded `TriggeredBy` and `Sockets` relationships,
-including packaged activation sockets, and reports unverified namespace attachment.
-
-Both strict service policies reject `PermissionsStartOnly`, because systemd applies
-this legacy option by skipping sandboxing for lifecycle commands. High-assurance
-profile mode retains its explicit `allowPrivilegedCommands` exception; enforced
-mode permits no exception. Move privileged setup into a separate trusted unit.
-Command validation also covers `ExecReloadPost`.
-For template units, implicit `DynamicUser` account checks use the prefix before `@`,
-matching systemd's account-name derivation.
+The baseline and strict presets use `mkDefault`; strict filesystem settings use
+priority 900. An adapter that needs a stronger `ProtectSystem` or `ProtectHome`
+can assign it at a priority between them, such as 950, to win over a native
+application default while keeping the strict preset. Do not lower all upstream
+hardening priorities. Keep writable paths narrow and test the generated unit.

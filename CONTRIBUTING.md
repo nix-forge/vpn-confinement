@@ -27,12 +27,13 @@ If you have access to additional platforms, also run:
 nix flake check --show-trace --system aarch64-linux
 ```
 
-If your change affects options or docs, regenerate the options reference and
-rebuild the docs site:
+If your change affects options or docs, build the docs site. The options
+reference and the site copies of the root documents are generated, not
+committed:
 
 ```bash
 bash scripts/generate-options-doc.sh x86_64-linux
-bun install --cwd site
+bun install --cwd site --frozen-lockfile
 bun run --cwd site build
 ```
 
@@ -49,7 +50,9 @@ automated test is not practical, record the reason, manual evidence, and a
 follow-up plan in the pull request. Security and dependency findings follow the
 [dependency-management policy](docs/dependency-management.md).
 
-Canonical project docs live in `site/src/content/docs/`.
+Project docs live in `site/src/content/docs/`. `CONTRIBUTING.md`,
+`CODE_OF_CONDUCT.md`, `SECURITY.md` and `logo.png` at the repository root are the
+sources for their site copies.
 
 ## Contribution Guidelines
 
@@ -70,18 +73,20 @@ Canonical project docs live in `site/src/content/docs/`.
 ## Reporting Security Issues
 
 Do not open public issues for vulnerabilities. Follow
-`site/src/content/docs/security.md` and use GitHub private vulnerability
-reporting for this repository.
+[SECURITY.md](SECURITY.md) and use GitHub private vulnerability reporting for
+this repository.
 
 ## Code of Conduct
 
 By participating in this project, you agree to follow `CODE_OF_CONDUCT.md`.
 
-## Runtime test discovery
+## Test layout
 
-Native VM checks discover regular `tests/nixos/runtime-*.nix` files. Adding,
-renaming or removing one updates the check set automatically. Fixtures belong in
-`tests/nixos/fixtures/`, which is outside discovery. The baseline and lifecycle
-scenarios retain both evaluation and runtime coverage. Rejection checks retain
-explicit expected messages so an unrelated evaluation error cannot count as a
-successful security test.
+- `tests/eval/`: one fast evaluation check (`.#checks.<system>.eval`) with the
+  rejection table, unit wiring invariants and firewall policy matrix. Rejection
+  cases match an option path plus a key phrase, and an unrelated failure never
+  counts as a pass.
+- `tests/vm/leaks.nix`: an outside observer captures the client's uplink from
+  boot and asserts that only WireGuard leaves it.
+- `tests/vm/services.nix`: service sandboxing, socket activation, host
+  publishing, diagnostics and the Transmission example.

@@ -53,9 +53,10 @@ but these short samples do not isolate a stable firewall cost from run variation
 They support keeping the current implementation until representative measurements
 identify a bottleneck.
 
-The [raw results](/vpn-confinement/benchmarks/local-wireguard-2026-09-06.json)
-include interval samples and iperf CPU statistics. Those CPU values describe the
-iperf processes, not total WireGuard kernel CPU cost.
+The raw results (interval samples and iperf CPU statistics) are not kept in the
+repository; `nix build .#vpn-benchmark` regenerates the same data on your
+hardware. Those CPU values describe the iperf processes, not total WireGuard
+kernel CPU cost.
 
 ## Instrumented local run
 
@@ -73,8 +74,8 @@ policy and 43.8% with policy. These CPU-bound VM results support testing on the 
 hardware before tuning. Different host load and the added latency probe prevent treating
 the earlier run as a before/after comparison.
 
-[Raw instrumented results](/vpn-confinement/benchmarks/local-wireguard-2026-09-07.json)
-include every sample and ping output. The longer variant below has not been measured here.
+Each run's `benchmark.json` includes every sample and ping output. The longer
+variant below has not been measured here.
 
 ## Sustained workloads
 

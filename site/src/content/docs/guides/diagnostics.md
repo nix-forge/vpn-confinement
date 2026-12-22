@@ -7,8 +7,8 @@ Enabling the module installs `vpn-confinement-doctor`:
 
 ```bash
 sudo vpn-confinement-doctor
-sudo vpn-confinement-doctor downloads
-sudo vpn-confinement-doctor downloads --json
+sudo vpn-confinement-doctor vpn
+sudo vpn-confinement-doctor vpn --json
 ```
 
 It reads the local system and reports namespace existence, default-drop firewall
@@ -43,13 +43,20 @@ An old handshake is not enough to declare a failed VPN. WireGuard can be quiet
 when idle. The report says `reachability: not probed` because it has not tried an
 application connection.
 
-A missing namespace or firewall table deserves investigation before starting an
-application. A wrong process namespace is an error. A wrong resolver file in
-strict mode is also an error. Read unit status for the underlying startup failure:
+A wrong process namespace is an error, and so is a wrong resolver file. For
+other issues:
+
+| Report | Likely cause | Next step |
+| --- | --- | --- |
+| Namespace missing | Namespace unit failed or stopped | `systemctl status vpn-confinement-netns@<name>` |
+| Firewall differs from snapshot | Rules changed outside the module | `systemctl restart vpn-confinement-netns@<name>`; this rebuilds the namespace and restarts its services |
+| Peers or routes missing | WireGuard or a peer unit failed | `systemctl restart wireguard-<interface>` |
+| Process in wrong namespace | Unit started outside the module's wiring | Check `vpn.enable` and `NetworkNamespacePath` on the unit |
+
+Read the journal for the underlying startup failure:
 
 ```bash
-systemctl status wireguard-wg0.service vpn-confinement-netns@vpnapps.service
-journalctl -u wireguard-wg0.service -u vpn-confinement-netns@vpnapps.service -b
+journalctl -b -u wireguard-wg0.service -u vpn-confinement-netns@vpn.service
 ```
 
 Use your application to test a destination you control. A root `ip netns exec`
@@ -61,8 +68,6 @@ installed rules still match the rules captured after application; it does not pr
 generated policy is correct or protect against a compromised host administrator. A host socket, a privileged
 helper, or an application-specific communication path can require separate review.
 
-Resolver-file inspection uses Linux `openat2` to keep absolute symlinks inside the
-application's root. It requires Linux 5.6 or newer on the supported x86_64/aarch64
-ABIs and fails verification if that operation is unavailable. It reads configuration
-as root; use application-level tests to establish that the service user can read
-and use it. The libc DNS VM exercises that distinction on a systemd-resolved host.
+Resolver-file inspection uses Linux `openat2` (5.6 or newer) to stay inside the
+application's root, and reads the file as root. Use an application-level test to
+confirm that the service user can read and use it.

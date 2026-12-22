@@ -1,0 +1,107 @@
+"""Report what a confined service can see and reach, twice a second.
+
+Writes <state>/report.json: process credentials, which host IPC endpoints
+connect, whether the host network namespace is visible through /proc, and
+whether the tunnel and its resolver work.
+"""
+
+import json
+import os
+import pathlib
+import pwd
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+state, tunnel = pathlib.Path(sys.argv[1]), sys.argv[2]
+
+
+def connects(path):
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.connect(path)
+        return True
+    except OSError:
+        return False
+
+
+def readable(path):
+    try:
+        pathlib.Path(path).read_bytes()
+        return True
+    except OSError:
+        return False
+
+
+def packet_socket():
+    try:
+        socket.socket(socket.AF_PACKET, socket.SOCK_RAW).close()
+        return True
+    except OSError:
+        return False
+
+
+def user_name():
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return None
+
+
+def systemd_run():
+    tool = shutil.which("systemd-run")
+    if tool is None:
+        return None
+    try:
+        result = subprocess.run([tool, "--wait", "--quiet", "true"], capture_output=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return False
+    return result.returncode == 0
+
+
+def tunnel_http():
+    try:
+        with socket.create_connection((tunnel, 8080), timeout=1) as s:
+            s.sendall(b"GET / HTTP/1.0\r\n\r\n")
+            return b"canary" in s.recv(256)
+    except OSError:
+        return False
+
+
+def resolve(name):
+    try:
+        return sorted({a[4][0] for a in socket.getaddrinfo(name, 80, socket.AF_INET)})
+    except OSError:
+        return []
+
+
+status = dict(
+    line.split(":\t", 1) for line in pathlib.Path("/proc/self/status").read_text().splitlines() if ":\t" in line
+)
+static = {
+    "uid": os.getuid(),
+    "user": user_name(),
+    "noNewPrivs": status["NoNewPrivs"].strip(),
+    "capEff": status["CapEff"].strip(),
+    "capBnd": status["CapBnd"].strip(),
+    "packetSocket": packet_socket(),
+    "hostNetVisible": readable("/proc/1/net/fib_trie"),
+    "serviceManager": connects("/run/systemd/private"),
+    "systemBus": connects("/run/dbus/system_bus_socket"),
+    "nscd": connects("/run/nscd/socket"),
+    "resolvedVarlink": connects("/run/systemd/resolve/io.systemd.Resolve"),
+    "systemdRun": systemd_run(),
+}
+while True:
+    report = dict(
+        static,
+        tunnel=tunnel_http(),
+        resolved=resolve("probe.test"),
+        resolvConf=pathlib.Path("/etc/resolv.conf").read_text(),
+        time=time.time(),
+    )
+    (state / "report.tmp").write_text(json.dumps(report))
+    os.replace(state / "report.tmp", state / "report.json")
+    time.sleep(0.5)

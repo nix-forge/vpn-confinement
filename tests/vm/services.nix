@@ -1,0 +1,237 @@
+# Service-side behavior on one machine: what a confined service can see and
+# do, socket activation and host publishing, the doctor, and the Transmission
+# example. The WireGuard server runs on the same VM (loopback-peer.nix).
+{ lib, ... }:
+let
+  common = import ./common.nix;
+  inherit (common) tunnel;
+  peer = key: _interface: {
+    privateKeyFile = "/etc/wg-test/${key}.key";
+    peers = [
+      {
+        publicKey = common.keys.server.public;
+        endpoint = "127.0.0.1:${toString common.wireguardPort}";
+        allowedIPs = [ "0.0.0.0/0" ];
+      }
+    ];
+  };
+in
+{
+  name = "vpn-confinement-services";
+
+  nodes.machine =
+    { pkgs, ... }:
+    let
+      probe = namespace: executable: extra: {
+        wantedBy = [ "multi-user.target" ];
+        vpn = {
+          enable = true;
+          inherit namespace;
+        }
+        // extra;
+        serviceConfig = {
+          StateDirectory = "%N";
+          ExecStart = "${executable} ${./probe.py} /var/lib/%N ${tunnel.server4}\n";
+        };
+      };
+    in
+    {
+      imports = [
+        ../../modules
+        ../../examples/transmission.nix
+        ./loopback-peer.nix
+      ];
+
+      # A host resolver that rewrites its files while services run.
+      services.resolved.enable = true;
+
+      services.vpnConfinement.namespaces = {
+        # Every service check: non-root, no capabilities, verified commands.
+        apps = {
+          wireguard.interface = "wg-apps";
+          servicePolicy = "enforced";
+          dns.servers = [ tunnel.server4 ];
+          publishToHost.tcp = [ 18080 ];
+        };
+        rooty = {
+          wireguard.interface = "wg-root";
+          dns.servers = [ tunnel.server4 ];
+        };
+      };
+      networking.wireguard.interfaces = {
+        wg-apps = peer "a" "wg-apps" // {
+          ips = [ "${tunnel.a4}/32" ];
+        };
+        wg-root = peer "b" "wg-root" // {
+          ips = [ "${tunnel.b4}/32" ];
+        };
+      };
+
+      systemd.services = {
+        # Quoted executables pass enforced command verification.
+        probe = lib.recursiveUpdate (probe "apps" "'${pkgs.python3}/bin/python3'" {
+          hardeningProfile = "strict";
+        }) { serviceConfig.DynamicUser = true; };
+        probe-baseline = lib.recursiveUpdate (probe "apps" "\"${pkgs.python3}/bin/python3\"" { }) {
+          serviceConfig.DynamicUser = true;
+        };
+        # The documented root exception still cannot reach the service manager.
+        probe-root = lib.recursiveUpdate (probe "rooty" "${pkgs.python3}/bin/python3" {
+          allowRoot = true;
+        }) { serviceConfig.User = "root"; };
+        echo = {
+          vpn = {
+            enable = true;
+            namespace = "apps";
+          };
+          serviceConfig = {
+            DynamicUser = true;
+            ExecStart = "${pkgs.python3}/bin/python3 ${pkgs.writeText "echo.py" ''
+              import socket
+              listener = socket.socket(fileno=3)
+              while True:
+                  conn, _ = listener.accept()
+                  conn.sendall(b"namespace-listener\n")
+                  conn.close()
+            ''}";
+          };
+        };
+        # The example relies on the default namespace; this VM has three.
+        transmission.vpn.namespace = "downloads";
+        # Keys and RPC credentials for examples/transmission.nix.
+        example-secrets = {
+          before = [
+            "wireguard-wg-downloads.service"
+            "transmission.service"
+          ];
+          requiredBy = [
+            "wireguard-wg-downloads.service"
+            "transmission.service"
+          ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          script = ''
+            umask 077
+            mkdir -p /var/lib/vpn-confinement/secrets
+            ${pkgs.wireguard-tools}/bin/wg genkey > /var/lib/vpn-confinement/secrets/vpn-downloads.key
+            printf '%s' '{"rpc-username":"test-user","rpc-password":"test-password"}' \
+              > /var/lib/vpn-confinement/secrets/transmission-rpc.json
+          '';
+        };
+      };
+      systemd.sockets.echo = {
+        wantedBy = [ "sockets.target" ];
+        vpn = {
+          enable = true;
+          namespace = "apps";
+        };
+        listenStreams = [ "0.0.0.0:18080" ];
+      };
+
+      environment.systemPackages = [
+        pkgs.curl
+        pkgs.jq
+        pkgs.netcat-openbsd
+        pkgs.nftables
+        pkgs.wireguard-tools
+      ];
+    };
+
+  testScript =
+    { nodes, ... }:
+    let
+      apps = nodes.machine.services.vpnConfinement.namespaces.apps.derived.hostLink;
+    in
+    ''
+      import json
+
+      def report(unit):
+          machine.wait_until_succeeds(f"test -s /var/lib/{unit}/report.json")
+          return json.loads(machine.succeed(f"cat /var/lib/{unit}/report.json"))
+
+      def doctor(namespace):
+          return json.loads(machine.succeed(f"vpn-confinement-doctor {namespace} --json || true"))[0]
+
+      def attached(unit, namespace):
+          pid = machine.succeed(f"systemctl show {unit} -p MainPID --value").strip()
+          return machine.succeed(f"stat -Lc %i /proc/{pid}/ns/net") == machine.succeed(f"stat -Lc %i /run/netns/{namespace}")
+
+      machine.wait_for_unit("multi-user.target")
+      for unit in ["probe", "probe-baseline", "probe-root"]:
+          machine.wait_for_unit(f"{unit}.service")
+      try:
+          machine.wait_until_succeeds("jq -e .tunnel /var/lib/probe/report.json", timeout=90)
+      except Exception:
+          print(machine.execute(
+              "cat /var/lib/probe/report.json; ip netns exec apps wg show; wg show wg-peer;"
+              " ip rule; ip route show table all; nft list ruleset; journalctl -u probe -u 'vpn-confinement*' --no-pager"
+          )[1])
+          raise
+
+      with subtest("a confined service runs unprivileged and works through the tunnel"):
+          for unit in ["probe", "probe-baseline"]:
+              r = report(unit)
+              assert r["uid"] != 0 and r["user"], r
+              assert r["noNewPrivs"] == "1", r
+              assert int(r["capEff"], 16) == 0 and int(r["capBnd"], 16) == 0, r
+              assert not r["packetSocket"], r
+              assert r["resolved"] == ["${tunnel.server4}"], r
+              assert attached(unit, "apps")
+
+      with subtest("confined services cannot reach host IPC or see host identity"):
+          for unit in ["probe", "probe-baseline", "probe-root"]:
+              r = report(unit)
+              for endpoint in ["serviceManager", "systemBus", "nscd", "resolvedVarlink", "systemdRun"]:
+                  assert not r[endpoint], f"{unit} reached {endpoint}: {r}"
+          for unit in ["probe", "probe-baseline"]:
+              assert not report(unit)["hostNetVisible"], unit
+          assert report("probe-root")["uid"] == 0
+
+      with subtest("the namespace resolver survives host resolver rewrites"):
+          machine.succeed("resolvectl domain eth1 rewrite.test; resolvectl dns eth1 192.0.2.53")
+          machine.succeed("sleep 2")
+          r = report("probe")
+          assert "nameserver ${tunnel.server4}" in r["resolvConf"], r["resolvConf"]
+          assert r["resolved"] == ["${tunnel.server4}"], r
+
+      with subtest("socket activation listens in the namespace and is published to the host"):
+          machine.wait_for_unit("echo.socket")
+          machine.succeed("ip netns exec apps ss -ltn | grep -q ':18080 '")
+          machine.fail("ss -ltn | grep -q ':18080 '")
+          machine.succeed("nc -w 3 ${apps.nsAddressIPv4} 18080 | grep -q namespace-listener")
+          assert attached("echo", "apps")
+
+      with subtest("the doctor reports health and detects tampering"):
+          healthy = doctor("apps")
+          assert not healthy["issues"], healthy
+          assert healthy["policyMatchesConfiguration"] and healthy["defaultDropChainsPresent"], healthy
+          assert healthy["services"]["probe"]["processAttached"], healthy
+          machine.succeed("ip netns exec apps nft insert rule inet vpnc output accept")
+          machine.fail("vpn-confinement-doctor apps")
+          machine.succeed("systemctl restart wireguard-wg-apps.service")
+          machine.wait_for_unit("probe.service")
+          machine.succeed("vpn-confinement-doctor apps")
+          machine.succeed("ip netns exec apps wg set wg-apps peer ${common.keys.server.public} remove")
+          machine.fail("vpn-confinement-doctor apps")
+          machine.succeed("systemctl restart wireguard-wg-apps.service")
+
+      with subtest("the Transmission example serves its RPC through nginx"):
+          machine.wait_for_unit("transmission.service")
+          machine.wait_for_unit("nginx.service")
+          rpc = "http://127.0.0.1:9091/transmission/rpc"
+          machine.wait_until_succeeds(f"curl -s -o /dev/null -w '%{{http_code}}' {rpc} | grep -qx 401")
+          machine.succeed(f"curl -s -u test-user:test-password -D /tmp/headers {rpc} >/dev/null")
+          session = machine.succeed("awk 'tolower($1) == \"x-transmission-session-id:\" {gsub(/\\r/, \"\"); print $2}' /tmp/headers").strip()
+          machine.succeed(
+              f"curl -sf -u test-user:test-password -H 'X-Transmission-Session-Id: {session}'"
+              f" -d '{{\"method\":\"session-get\"}}' {rpc} | jq -e '.result == \"success\"'"
+          )
+          example = doctor("downloads")
+          assert example["services"]["transmission"]["processAttached"], example
+          machine.succeed("systemctl restart wireguard-wg-downloads.service")
+          machine.wait_for_unit("transmission.service")
+          machine.wait_until_succeeds(f"curl -s -o /dev/null -w '%{{http_code}}' {rpc} | grep -qx 401")
+    '';
+}

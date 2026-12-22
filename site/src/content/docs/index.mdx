@@ -22,20 +22,19 @@ Use `vpn-confinement` when you want to:
 
 - The trust boundary is the namespace, not the individual service.
 - Confinement uses namespace-local nftables policy and generated resolver files.
-- In the common path, set `vpn.namespace` explicitly on each confined service or
-  socket.
-- `dns.mode = "strict"` is intended to reduce classic resolver leak paths, not
-  to guarantee that all DNS exfiltration techniques are impossible.
-- `securityProfile = "balanced"` is the normal secure mode.
-- `securityProfile = "highAssurance"` is the strict preset for
-  destination-constrained egress and stronger assertions.
+- Confined services run as non-root users with a hardened systemd sandbox.
+- Generated resolver files keep plaintext DNS in the tunnel; they do not make
+  every DNS exfiltration technique impossible.
+- `securityProfile = "balanced"` is the normal secure mode;
+  `securityProfile = "highAssurance"` adds destination allowlists and stronger
+  assertions. See [Choosing profiles](./guides/security-profile-decision-matrix/).
 
 ## Typical setup
 
-1. Import the module and enable `services.vpnConfinement`.
-2. Define one namespace per trust domain with a WireGuard interface and DNS
-   policy.
-3. Opt specific services or sockets into a namespace with `vpn.namespace`.
+1. Import `nixosModules.default`.
+2. Declare one namespace per trust domain with DNS servers and a WireGuard peer.
+3. Set `vpn.enable = true` on each service or socket to confine, and
+   `vpn.namespace` when there is more than one namespace.
 
 Use the [`Generated Options`](./reference/options-generated/) reference for
 exact option names, defaults, and configuration details.
@@ -48,7 +47,7 @@ If you are deploying this for the first time, start here:
 - [`Diagnostics`](./guides/diagnostics/)
 - [`Common Deployments`](./guides/common-deployments/)
 - [`Reverse Proxy`](./guides/reverse-proxy/)
-- [`Security Profile Decision Matrix`](./guides/security-profile-decision-matrix/)
+- [`Choosing profiles`](./guides/security-profile-decision-matrix/)
 
 Use advanced options only when you have a clear compatibility requirement:
 

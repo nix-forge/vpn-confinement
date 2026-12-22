@@ -19,14 +19,14 @@ These settings are for advanced deployments. Start with the common path first.
 Treat this as an escape hatch. Leave unset unless you have a concrete reason to
 move WireGuard socket birthplace.
 
-When `wireguard.endpointPinning.enable = true`, pinning is applied in the
-effective socket birthplace namespace (`init` by default or a custom
-`wireguard.socketNamespace`).
+Endpoint pinning applies in the effective socket birthplace namespace (`init`
+by default, or the custom namespace). When the birthplace is another managed
+namespace, WireGuard is ordered after and bound to that namespace's unit.
 
 ## Manual host-link subnet pinning
 
 By default, host-link subnets are deterministic `/30` allocations from
-`169.254.0.0/16`.
+`169.254.0.0/16`, skipping `169.254.0.0/24` and `169.254.255.0/24`.
 
 The default host-link interface names are also deterministic and automatically
 kept within Linux's 15-character interface-name limit.
@@ -39,10 +39,10 @@ existing host tooling.
 
 ## Hostname endpoints
 
-Literal endpoints remain the secure default. Hostname endpoints are
-compatibility mode and rely on WireGuard endpoint refresh behavior.
-
-Endpoint pinning requires literal endpoints.
+Literal endpoints remain the secure default. Hostname endpoints rely on
+WireGuard endpoint refresh, turn endpoint pinning off by default, and are
+resolved through the host resolver when nscd runs. See
+[Security Exceptions](../security-exceptions/#endpoints).
 
 ## Read next
 

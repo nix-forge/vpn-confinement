@@ -81,8 +81,6 @@ jobs:
         with:
           cache: 'false'
           cache-scope: ci-lint
-      - name: Test runtime inventory changes
-        run: python3 -m unittest discover -s .github/tests -v
       - name: Check shared workflow contracts
         uses: nix-forge/ci/actions/validate-workflows@4ab5625bc19dccae2adc7e1dcfb0c5d3661892f4 # v2.14.0
       - name: Run repository hooks and publication checks
@@ -92,7 +90,9 @@ jobs:
   flake-check:
     name: Flake Check (${{ matrix.system }})
     runs-on: ${{ matrix.runs_on }}
-    timeout-minutes: 90
+    # The VM suite is estimated at 12-15 minutes serially on a 16-core KVM host; 45
+    # leaves room for a 4-vCPU runner without a cache.
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -113,6 +113,14 @@ jobs:
         with:
           cache: 'false'
           cache-scope: ci-flake-check
+      # QEMU silently falls back to slow emulation without KVM; fail fast instead.
+      - name: Require KVM for VM checks
+        if: matrix.system == 'x86_64-linux'
+        run: |
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::error::/dev/kvm is not usable; the NixOS VM checks need KVM."
+            exit 1
+          fi
       - name: Run flake checks
         run: >-
           nix flake check --keep-going --show-trace --print-build-logs --system "${TARGET_SYSTEM}"

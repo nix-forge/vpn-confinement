@@ -1,0 +1,46 @@
+# Option types for values the module renders into firewall rules, unit
+# settings and resolver files. A bad definition fails at its own location.
+{ lib }:
+let
+  vpnLib = import ./lib.nix { inherit lib; };
+  string =
+    name: description: check:
+    lib.mkOptionType {
+      inherit name description;
+      descriptionClass = "noun";
+      check = value: builtins.isString value && check value;
+      merge = lib.mergeEqualOption;
+    };
+  pattern =
+    name: description: regex:
+    string name description (value: builtins.match regex value != null);
+in
+{
+  ip = string "ipAddress" "literal IPv4 or IPv6 address" vpnLib.isIp;
+  cidr = string "cidr" "literal IPv4 or IPv6 address or CIDR" vpnLib.isCidr;
+  domain = string "domain" "DNS domain name" vpnLib.isDomain;
+  endpoint =
+    string "wireguardEndpoint" "WireGuard endpoint (IPv4:port, [IPv6]:port or hostname:port)"
+      (value: vpnLib.parseEndpoint value != null);
+  ipv4Slash30 = string "ipv4Slash30" "IPv4 /30 network base, such as 169.254.10.0/30" (
+    value:
+    let
+      parts = lib.splitString "/" value;
+      octets = lib.splitString "." (builtins.head parts);
+    in
+    builtins.length parts == 2
+    && builtins.elemAt parts 1 == "30"
+    && vpnLib.isIpv4 (builtins.head parts)
+    && lib.mod (lib.toInt (lib.last octets)) 4 == 0
+  );
+  namespaceName =
+    pattern "namespaceName"
+      "namespace name (1-64 characters of [A-Za-z0-9_.-], alphanumeric at both ends)"
+      vpnLib.namespaceNamePattern;
+  interfaceName =
+    pattern "interfaceName"
+      "interface name (1-15 characters of [A-Za-z0-9_.-], alphanumeric at both ends)"
+      vpnLib.interfaceNamePattern;
+  addressFamily = pattern "addressFamily" "address family name such as AF_NETLINK" "AF_[A-Z0-9]+";
+  fwMark = lib.types.ints.between 1 4294967295;
+}

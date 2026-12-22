@@ -1,9 +1,11 @@
-# Threat model
+# Repository threat model
 
 ## Scope
 
-This model covers the vpn-confinement NixOS modules, scripts, examples, test
-VMs, documentation site, and repository automation. It does not cover a
+This model covers the development process: contributions, CI, dependencies,
+and releases of the vpn-confinement modules, scripts, examples, test VMs and
+documentation site. What the module protects at runtime is described in the
+[product threat model](site/src/content/docs/threat-model.md). Neither covers a
 consumer's VPN provider, host kernel, or credentials.
 
 ## Assets and actors

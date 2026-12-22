@@ -1,36 +1,30 @@
 ---
-title: Security Profile Decision Matrix
-description: Choose balanced or highAssurance by workload type
+title: Choosing profiles
+description: What securityProfile, servicePolicy and hardeningProfile each control
 ---
 
-Use this quick matrix to choose profile mode.
+Three independent settings control strictness. Each covers a different axis.
 
-| Workload type                                                    | Recommended profile            | Why                                                                         |
-| ---------------------------------------------------------------- | ------------------------------ | --------------------------------------------------------------------------- |
-| Torrent clients, browsers, general outbound apps                 | `balanced`                     | These usually need broad outbound destinations and compatibility.           |
-| Private APIs, fixed backup endpoints, controlled webhook targets | `highAssurance`                | Destination-constrained egress and stricter assertions are a good fit.      |
-| Mixed workloads with unclear requirements                        | `balanced` first, then tighten | Start stable, then move namespaces/apps to `highAssurance` where practical. |
+| Setting | Scope | Values | Controls |
+| --- | --- | --- | --- |
+| `securityProfile` | namespace | `balanced` (default), `highAssurance` | Network policy. `highAssurance` requires a destination allowlist (`egress.mode = "allowList"`), literal endpoints, file-based keys and installed peer routes, and rejects host resolver access and hostname endpoints. |
+| `servicePolicy` | namespace | `profile` (default), `enforced` | Service privilege validation. `enforced` requires `NoNewPrivileges`, no capabilities, verifiable commands and confined sockets, and rejects every per-unit exception. `profile` leaves these checks to the security profile. |
+| `vpn.hardeningProfile` | unit | `baseline` (default), `strict` | systemd sandbox preset. `strict` is the default under `highAssurance`. It does not change network policy. |
 
-For general outbound applications that can run without privileges, combine `balanced`
-with namespace `servicePolicy = "enforced"`. This keeps changing tunnel destinations
-available while requiring non-root execution, no capabilities, `NoNewPrivileges`, verified
-lifecycle command syntax and confined activation sockets. It forbids the four service
-exception flags. It does not select the strict filesystem sandbox preset automatically.
+Non-root execution is required in every combination; see
+[Security exceptions](../security-exceptions/#root-and-privileges).
 
-The default `servicePolicy = "profile"` preserves the profile behavior shown above,
-including explicit historical high-assurance exceptions. See
-[service validation and exceptions](security-exceptions.md#service-validation-independent-of-destinations).
+## Choosing
 
-## Rule of thumb
+| Workload | `securityProfile` | `servicePolicy` | `hardeningProfile` |
+| --- | --- | --- | --- |
+| Torrent clients, browsers, general outbound apps | `balanced` | `enforced` if the app runs without privileged setup | `strict` if the app tolerates it |
+| Private APIs, fixed backup or webhook targets | `highAssurance` | `enforced` | `strict` (default) |
+| Unclear requirements | `balanced` | `profile` | `baseline`, then tighten |
 
-- If you cannot confidently maintain narrow destination allowlists, use
-  `balanced`.
-- If you can maintain strict destination allowlists and non-root service
-  execution, use `highAssurance`.
+If you cannot maintain a narrow destination allowlist, use `balanced`. A broad
+allowlist such as `0.0.0.0/0` gains nothing from `highAssurance`.
 
-## Related decisions
-
-- Endpoint pinning (`wireguard.endpointPinning.enable`) works best with literal
-  endpoints and complements either profile.
-- Host ingress (`publishToHost.tcp`) is operationally useful but expands attack
-  surface.
+Endpoint pinning (`wireguard.endpointPinning.enable`) is on by default with
+literal endpoints and complements either profile. Host ingress
+(`publishToHost.tcp`) is independent of all three settings.
