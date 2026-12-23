@@ -1,8 +1,8 @@
 # Support
 
 Start with the [documentation site](https://nix-forge.github.io/vpn-confinement/),
-especially the [Transmission guide](site/src/content/docs/guides/transmission.md),
-diagnostics guide, and threat model.
+especially [Troubleshooting](https://nix-forge.github.io/vpn-confinement/docs/help/troubleshooting/)
+and the [FAQ](https://nix-forge.github.io/vpn-confinement/docs/help/faq/).
 
 For a bug or a reproducible configuration problem, [open an issue](https://github.com/nix-forge/vpn-confinement/issues/new).
 Include the commit or input revision, NixOS version, service and namespace

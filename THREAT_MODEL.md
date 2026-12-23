@@ -5,7 +5,7 @@
 This model covers the development process: contributions, CI, dependencies,
 and releases of the vpn-confinement modules, scripts, examples, test VMs and
 documentation site. What the module protects at runtime is described in the
-[product threat model](site/src/content/docs/threat-model.md). Neither covers a
+[product threat model](site/content/docs/concepts/threat-model.md). Neither covers a
 consumer's VPN provider, host kernel, or credentials.
 
 ## Assets and actors

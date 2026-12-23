@@ -1,0 +1,104 @@
+---
+title: Transmission
+description: Downloads through the VPN, authenticated web UI on localhost.
+---
+
+Transmission runs in the VPN namespace. nginx runs on the host and serves the
+web UI at `127.0.0.1:9091`. The UI needs a username and password, and is not
+exposed to your LAN or the VPN.
+
+<Steps>
+<Step>
+
+### Add the configuration
+
+Add the module to your flake as in the [quick start](../quick-start.mdx), then
+save this file next to your configuration and import it:
+
+<include lang="nix" meta='title="transmission.nix"'>
+  ../../../../examples/transmission.nix
+</include>
+
+Replace the DNS server, address, public key and endpoint with the values from
+your provider's WireGuard file.
+
+</Step>
+<Step>
+
+### Install the secrets
+
+Two files stay outside your repository and the Nix store: the WireGuard private
+key and the web UI login.
+
+```bash
+sudo install -d -m 0700 /var/lib/vpn-confinement/secrets
+sudo install -m 0600 /dev/null /var/lib/vpn-confinement/secrets/vpn-downloads.key
+sudo install -m 0600 /dev/null /var/lib/vpn-confinement/secrets/transmission-rpc.json
+sudoedit /var/lib/vpn-confinement/secrets/vpn-downloads.key
+sudoedit /var/lib/vpn-confinement/secrets/transmission-rpc.json
+```
+
+Paste the `PrivateKey` value into the first. Put your login in the second:
+
+```json title="transmission-rpc.json"
+{
+  "rpc-username": "your-user-name",
+  "rpc-password": "your-unique-password"
+}
+```
+
+</Step>
+<Step>
+
+### Rebuild and check
+
+```bash
+sudo nixos-rebuild switch
+sudo vpn-confinement-doctor downloads
+```
+
+Open [the web UI](http://127.0.0.1:9091/transmission/web/). From another
+computer, forward the port over SSH and open the same address there:
+
+```bash
+ssh -L 9091:127.0.0.1:9091 you@your-nixos-host
+```
+
+</Step>
+</Steps>
+
+## Forward a port
+
+If your provider assigns you a fixed port, use it as the peer port and open it
+in the namespace:
+
+```nix
+services.transmission.settings.peer-port = 51413;
+services.vpnConfinement.namespaces.downloads.ingress.fromTunnel = {
+  tcp = [ 51413 ];
+  udp = [ 51413 ];
+};
+```
+
+See [Accept incoming connections](../guides/incoming-ports.md) for the details.
+
+## Good to know
+
+- **Privileged setup command.** The NixOS module merges the login into
+  Transmission's settings with a root command that runs before the service. The
+  example accepts it with `vpn.allowPrivilegedCommands = true`, and the doctor
+  lists it as an exception.
+- **`BindPaths` override.** The NixOS module also binds the host's `/run` into
+  the service, which would undo part of the confinement. The example replaces
+  that list with the directories Transmission needs. Without the override,
+  evaluation fails.
+- **A warning about `RootDirectory`.** The NixOS module runs Transmission in its
+  own root directory, `/run/transmission`, and evaluation warns that such a
+  directory could contain host sockets. This is expected here. To accept it, set
+  `vpn.allowHostSockets = true` on the service.
+- **Changing secrets.** After replacing the key, restart
+  `wireguard-wg-downloads`. After changing the login, restart `transmission`.
+- **Downloads** are in `/var/lib/transmission/Downloads`. Give other services
+  access through a group, not by making the directory world-readable.
+- **Impermanence.** If `/var/lib` does not survive reboots, keep the secrets
+  directory on persistent storage.

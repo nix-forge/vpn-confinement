@@ -1,41 +1,36 @@
 {
   "name": "vpn-confinement-docs",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "packageManager": "bun@1.3.14",
   "type": "module",
   "scripts": {
-    "sync-docs": "bun ./scripts/sync-root-docs.ts",
-    "dev": "bun run sync-docs && astro dev",
-    "check": "astro check",
-    "build": "bun run sync-docs && bun run check && astro build",
-    "preview": "astro preview"
+    "generate": "bun ./scripts/generate-content.ts",
+    "dev": "bun run generate && next dev",
+    "check": "next typegen && tsc --noEmit",
+    "build": "bun run generate && next build && bun ./scripts/finish-export.ts",
+    "preview": "bun ./scripts/preview.ts"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.43.3",
-    "@astrojs/starlight-tailwind": "^5.0.0",
-    "@tailwindcss/vite": "^4.3.5",
-    "astro": "^7.5.2",
-    "sharp": "^0.35.6",
-    "tailwindcss": "^4.3.5"
-  },
-  "overrides": {
-    "css-select": "^7.0.0",
-    "devalue": "^5.9.2",
-    "domutils": "^4.1.0",
-    "esbuild": "^0.28.1",
-    "fast-uri": "^3.1.6",
-    "js-yaml": "^4.3.2",
-    "nanoid": "^3.3.17",
-    "postcss": "^8.5.12",
-    "postcss-selector-parser": "^6.1.3",
-    "sharp": "^0.35.5",
-    "smol-toml": "^1.7.1",
-    "source-map-js": "^1.2.2",
-    "svgo": "^4.1.0"
+    "@fontsource-variable/archivo": "^5.2.8",
+    "@fontsource-variable/jetbrains-mono": "^5.2.8",
+    "fumadocs-core": "17.0.4",
+    "fumadocs-mdx": "16.1.6",
+    "fumadocs-ui": "17.0.4",
+    "next": "16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.0.0"
   },
   "devDependencies": {
-    "@astrojs/check": "^0.9.12",
-    "typescript": "^6.0.3"
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/bun": "^1.3.14",
+    "@types/mdx": "^2.0.14",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "postcss": "^8.5.34",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2"
   }
 }
