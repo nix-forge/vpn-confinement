@@ -51,38 +51,10 @@ _: {
       };
 
       repoBlobBase = "https://github.com/nix-forge/vpn-confinement/blob/main";
-      preamble = pkgs.writeText "vpn-confinement-options-preamble.md" ''
-        ---
-        title: Generated Options
-        description: Auto-generated option reference from nixosOptionsDoc
-        ---
-
-        This file is generated from module option declarations using `pkgs.nixosOptionsDoc`.
-
-        Regenerate with:
-
-        ```bash
-        bash scripts/generate-options-doc.sh x86_64-linux
-        ```
-
-      '';
-
-      generatedMarkdown = pkgs.runCommand "vpn-confinement-options-generated.md" { } ''
-        # Keep nixosOptionsDoc's rendering, with a canonical final newline.
-        awk '
-          NF {
-            for (i = 0; i < blank; i++) print ""
-            blank = 0
-            print
-            next
-          }
-          { blank++ }
-        ' ${preamble} ${optionsDoc.optionsCommonMark} > "$out"
-      '';
     in
     {
       packages = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-        options-doc-markdown = generatedMarkdown;
+        options-doc-json = optionsDoc.optionsJSON;
       };
     };
 }

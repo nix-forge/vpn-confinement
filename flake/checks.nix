@@ -30,7 +30,7 @@ _: {
             touch "$out"
           '';
 
-          options-doc-generation = config.packages.options-doc-markdown;
+          options-doc-generation = config.packages.options-doc-json;
         }
         # The VM tests need KVM; they run on x86_64-linux only.
         // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {

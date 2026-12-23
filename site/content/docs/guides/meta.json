@@ -1,0 +1,10 @@
+{
+  "pages": [
+    "confine-a-service",
+    "web-ui",
+    "host-services",
+    "incoming-ports",
+    "secrets",
+    "multiple-namespaces"
+  ]
+}

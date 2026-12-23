@@ -1,0 +1,63 @@
+---
+title: Introduction
+description: Send one service through a VPN, keep the rest of the host as it is, and stop traffic when the tunnel drops.
+---
+
+VPN Confinement is a NixOS module. You declare a WireGuard tunnel, set
+`vpn.enable = true` on a systemd service, and that service can reach the
+Internet only through the tunnel. Every other service keeps its normal network.
+
+<ConfinementDiagram />
+
+If the tunnel goes down, the service loses its connection. It has no other
+route to fall back to, so your real address is not exposed while you sleep.
+
+## How it works
+
+Each tunnel gets its own Linux network namespace: a separate set of
+interfaces, routes and firewall rules. The only way out of that namespace is
+the WireGuard interface.
+
+- **Firewall:** nftables drops everything by default, in both directions.
+- **DNS:** the service sees only your provider's resolver, through the tunnel.
+- **IPv6:** off, unless you route it through the tunnel.
+- **Sandbox:** the service runs as a non-root user and cannot ask host daemons
+  to make connections for it.
+
+[Architecture](./concepts/architecture.md) has the full picture.
+
+## Is it for you?
+
+It fits if you run **NixOS unstable**, your provider gives you a **WireGuard
+configuration file**, and you want **some** services on the VPN, such as a
+torrent client or an indexer manager.
+
+Look elsewhere if you need the following:
+
+| You need                     | Use instead                                                                              |
+| ---------------------------- | ---------------------------------------------------------------------------------------- |
+| The whole machine on the VPN | A regular WireGuard or provider client with a kill switch                                |
+| OpenVPN, or containers       | A container-based client such as [gluetun](https://github.com/qdm12/gluetun)             |
+| Desktop apps on the VPN      | [Maroka-chan/VPN-Confinement](./concepts/comparison.md), which has a `vpntunnel` command |
+| Anonymity                    | A tool built for it, such as Tor. A VPN moves trust to its operator                      |
+
+[Comparison](./concepts/comparison.md) covers the alternatives in more detail,
+and the [threat model](./concepts/threat-model.md) says what is and is not
+protected.
+
+## Next steps
+
+<Cards>
+  <Card title="Quick start" href="/docs/quick-start">
+    Confine a service and check that it uses the tunnel.
+  </Card>
+  <Card title="qBittorrent" href="/docs/recipes/qbittorrent">
+    A complete configuration with a local web UI.
+  </Card>
+  <Card title="Confine any service" href="/docs/guides/confine-a-service">
+    Users, sandboxing and what to check first.
+  </Card>
+  <Card title="Options" href="/docs/reference/options">
+    Every option with its type and default.
+  </Card>
+</Cards>

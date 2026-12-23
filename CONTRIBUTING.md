@@ -32,14 +32,16 @@ If you have access to additional platforms, also run:
 nix flake check --show-trace --system aarch64-linux
 ```
 
-If your change affects options or docs, build the docs site. The options
-reference and the site copies of the root documents are generated, not
-committed:
+If your change affects options or docs, build the docs site. The build also
+fails on broken internal links. The options reference and the site copies of
+the root documents are generated, not committed:
 
 ```bash
 bash scripts/generate-options-doc.sh x86_64-linux
 bun install --cwd site --frozen-lockfile
+bun run --cwd site check
 bun run --cwd site build
+bun run --cwd site preview # or `dev`, to reload while you write
 ```
 
 ## Testing policy
@@ -55,7 +57,9 @@ automated test is not practical, record the reason, manual evidence, and a
 follow-up plan in the pull request. Security and dependency findings follow the
 [dependency-management policy](https://github.com/nix-forge/vpn-confinement/blob/main/docs/dependency-management.md).
 
-Project docs live in `site/src/content/docs/`. `CONTRIBUTING.md`,
+Project docs live in `site/content/docs/`, and the site uses
+[Fumadocs](https://fumadocs.dev). Files in `examples/` are included in the
+recipe pages, so change them there. `CONTRIBUTING.md`,
 `CODE_OF_CONDUCT.md`, `SECURITY.md` and `logo.png` at the repository root are the
 sources for their site copies.
 
@@ -74,7 +78,7 @@ sources for their site copies.
 - Document security impact when network, DNS, namespace, or lifecycle behavior
   changes.
 - Note migration impact if defaults or assertions change, and add it to
-  `site/src/content/docs/guides/upgrading.md`.
+  `site/content/docs/help/upgrading.md`.
 
 ## Reporting Security Issues
 
@@ -97,4 +101,4 @@ By participating in this project, you agree to follow `CODE_OF_CONDUCT.md`.
 - `tests/vm/leaks.nix`: an outside observer captures the client's uplink from
   boot and asserts that only WireGuard leaves it.
 - `tests/vm/services.nix`: service sandboxing, socket activation, host
-  publishing, diagnostics and the Transmission example.
+  publishing, diagnostics and the files in `examples/`.

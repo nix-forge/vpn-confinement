@@ -28,7 +28,7 @@
               name = "Oxlint";
               package = pkgs.oxlint;
               entry = "${lib.getExe pkgs.oxlint} -D correctness -D suspicious -W perf --report-unused-disable-directives";
-              files = "^site/.*\\.(astro|[cm]?[jt]sx?)$";
+              files = "^site/.*\\.[cm]?[jt]sx?$";
             };
 
             end-of-file-fixer = {

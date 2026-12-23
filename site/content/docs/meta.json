@@ -1,0 +1,19 @@
+{
+  "pages": [
+    "---Get started---",
+    "index",
+    "quick-start",
+    "---Recipes---",
+    "...recipes",
+    "---Guides---",
+    "...guides",
+    "---Concepts---",
+    "...concepts",
+    "---Reference---",
+    "...reference",
+    "---Help---",
+    "...help",
+    "---Project---",
+    "...project"
+  ]
+}
