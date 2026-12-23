@@ -110,6 +110,14 @@ In both DNS modes each service gets a generated `/etc/resolv.conf` and
 absent from its `/run`. Name resolution therefore uses the namespace's configured servers
 through the tunnel.
 
+On hosts where `/etc/resolv.conf` is a regular file that resolvconf replaces by
+rename, the kernel drops the bind mount over it in running services, which then
+read the host's file. This is not a leak: strict mode drops DNS to servers
+other than `dns.servers`, compat mode sends it through the tunnel, and a
+loopback resolver has no listener in the namespace. Lookups fail until the
+service restarts. With systemd-resolved, `/etc/resolv.conf` links
+into the private `/run` and is unaffected.
+
 `dns.mode = "strict"` (default) allows DNS only to `dns.servers` on port 53 and
 drops other DNS ports (53, 853, 5353, 5355) on the tunnel. For `compat` and
 `allowHostResolverIPC`, see [Security exceptions](../guides/security-exceptions/#dns).
