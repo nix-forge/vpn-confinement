@@ -3,10 +3,13 @@ extend-exclude = [
   "flake.lock",
   "flake/dev/flake.lock",
   "site/bun.lock",
-  "site/src/content/docs/reference/options-generated.md",
+  "site/content/docs/reference/options.md",
 ]
 
 [default.extend-words]
 intoto = "intoto" # SLSA provenance asset filename suffix.
 ND = "ND"
 noice = "noice"
+
+[default.extend-identifiers]
+UPnP = "UPnP"

@@ -62,7 +62,7 @@
     rumdl-check = {
       enable = true;
       # Preserve upstream nixosOptionsDoc output; validate it by building the site.
-      excludes = [ "site/src/content/docs/reference/options-generated.md" ];
+      excludes = [ "site/content/docs/reference/options.md" ];
       priority = 200;
     };
 

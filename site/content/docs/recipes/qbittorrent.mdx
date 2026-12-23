@@ -1,0 +1,100 @@
+---
+title: qBittorrent
+description: Downloads through the VPN, web UI on localhost.
+---
+
+qBittorrent runs in the VPN namespace. nginx runs on the host and serves the
+web UI at `127.0.0.1:8080`, so the UI is not exposed to your LAN or the VPN.
+
+<Steps>
+<Step>
+
+### Add the configuration
+
+Add the module to your flake as in the [quick start](../quick-start.mdx), then
+save this file next to your configuration and import it:
+
+<include lang="nix" meta='title="qbittorrent.nix"'>
+  ../../../../examples/qbittorrent.nix
+</include>
+
+Replace the DNS server, address, public key and endpoint with the values from
+your provider's WireGuard file.
+
+</Step>
+<Step>
+
+### Install the private key
+
+Paste the `PrivateKey` value from the provider's file into the editor:
+
+```bash
+sudo install -d -m 0700 /var/lib/vpn-confinement/secrets
+sudo install -m 0600 /dev/null /var/lib/vpn-confinement/secrets/vpn-torrents.key
+sudoedit /var/lib/vpn-confinement/secrets/vpn-torrents.key
+```
+
+</Step>
+<Step>
+
+### Rebuild and check
+
+```console
+$ sudo nixos-rebuild switch
+$ sudo vpn-confinement-doctor torrents
+torrents: OK
+  wg-torrents; balanced profile; service policy profile; DNS strict; IPv6 disable
+  host link: namespace 169.254.49.142, host 169.254.49.141; published TCP 8080
+  service qbittorrent: active, in namespace
+  handshakes: 6 s ago
+```
+
+</Step>
+<Step>
+
+### Log in
+
+qBittorrent creates a temporary password at each start until you set your own:
+
+```bash
+journalctl -u qbittorrent | grep 'temporary password'
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080), log in as `admin`, and set
+a permanent password under **Tools → Options → WebUI**.
+
+From another computer, forward the **same** port over SSH and open the same
+address there. qBittorrent rejects logins when the port differs:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 you@your-nixos-host
+```
+
+</Step>
+</Steps>
+
+## Forward a port
+
+Downloads work without a forwarded port, but peers cannot connect to you. If
+your provider assigns you a fixed port, open it in the namespace and give it to
+qBittorrent:
+
+```nix
+services.qbittorrent.torrentingPort = 51413;
+services.vpnConfinement.namespaces.torrents.ingress.fromTunnel = {
+  tcp = [ 51413 ];
+  udp = [ 51413 ];
+};
+```
+
+See [Accept incoming connections](../guides/incoming-ports.md) for the details.
+
+## Good to know
+
+- `services.qbittorrent.serverConfig` overwrites qBittorrent's settings at each
+  start. If you use it, include the web UI password hash, or the password you
+  set in the UI is lost.
+- Leave `services.qbittorrent.openFirewall` off. It opens ports on the host,
+  where qBittorrent no longer listens.
+- To let a media server read the downloads, add it to the `qbittorrent` group
+  instead of making the directory world-readable.

@@ -1,6 +1,5 @@
 # Service-side behavior on one machine: what a confined service can see and
-# do, socket activation and host publishing, the doctor, and the Transmission
-# example. The WireGuard server runs on the same VM (loopback-peer.nix).
+# do, socket activation and host publishing, the doctor, and the examples. The WireGuard server runs on the same VM (loopback-peer.nix).
 { lib, ... }:
 let
   common = import ./common.nix;
@@ -38,12 +37,16 @@ in
     {
       imports = [
         ../../modules
+        ../../examples/qbittorrent.nix
         ../../examples/transmission.nix
         ./loopback-peer.nix
       ];
 
       # A host resolver that rewrites its files while services run.
       services.resolved.enable = true;
+
+      # The WireGuard peer on this VM already listens on 8080.
+      services.qbittorrent.webuiPort = 8085;
 
       users.users.alice = {
         isNormalUser = true;
@@ -112,16 +115,19 @@ in
             ''}";
           };
         };
-        # The example relies on the default namespace; this VM has three.
+        # The examples rely on the default namespace; this VM has four.
         transmission.vpn.namespace = "downloads";
-        # Keys and RPC credentials for examples/transmission.nix.
+        qbittorrent.vpn.namespace = "torrents";
+        # Keys and RPC credentials for the examples.
         example-secrets = {
           before = [
             "wireguard-wg-downloads.service"
+            "wireguard-wg-torrents.service"
             "transmission.service"
           ];
           requiredBy = [
             "wireguard-wg-downloads.service"
+            "wireguard-wg-torrents.service"
             "transmission.service"
           ];
           serviceConfig = {
@@ -132,6 +138,7 @@ in
             umask 077
             mkdir -p /var/lib/vpn-confinement/secrets
             ${pkgs.wireguard-tools}/bin/wg genkey > /var/lib/vpn-confinement/secrets/vpn-downloads.key
+            ${pkgs.wireguard-tools}/bin/wg genkey > /var/lib/vpn-confinement/secrets/vpn-torrents.key
             printf '%s' '{"rpc-username":"test-user","rpc-password":"test-password"}' \
               > /var/lib/vpn-confinement/secrets/transmission-rpc.json
           '';
@@ -287,5 +294,15 @@ in
           machine.succeed("systemctl restart wireguard-wg-downloads.service")
           machine.wait_for_unit("transmission.service")
           machine.wait_until_succeeds(f"curl -s -o /dev/null -w '%{{http_code}}' {rpc} | grep -qx 401")
+
+      with subtest("the qBittorrent example accepts browser logins through nginx"):
+          ui = "http://127.0.0.1:8085"
+          machine.wait_until_succeeds(f"curl -sf -o /dev/null {ui}/")
+          password = machine.succeed("journalctl -u qbittorrent -o cat | grep -o 'session: .*' | cut -c10-").strip()
+          # A browser sends Origin; qBittorrent compares it with Host.
+          login = f"curl -sf -o /dev/null -d username=admin -d password={password} {ui}/api/v2/auth/login"
+          machine.succeed(f"{login} -H 'Origin: {ui}'")
+          machine.fail(f"{login} -H 'Origin: http://other.test'")
+          assert doctor("torrents")["services"]["qbittorrent"]["processAttached"]
     '';
 }

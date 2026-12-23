@@ -1,0 +1,182 @@
+---
+title: Quick start
+description: Confine a service and confirm that it uses the tunnel.
+---
+
+You need:
+
+- NixOS unstable with a flake-based configuration;
+- a WireGuard configuration file from your VPN provider, or from your own server;
+- root access, to install the private key.
+
+If you run qBittorrent or Transmission, start from the
+[qBittorrent](./recipes/qbittorrent.mdx) or
+[Transmission](./recipes/transmission.mdx) recipe instead.
+
+<Steps>
+<Step>
+
+### Add the module
+
+```nix title="flake.nix"
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    vpn-confinement.url = "github:nix-forge/vpn-confinement";
+    vpn-confinement.inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  outputs = { nixpkgs, vpn-confinement, ... }: {
+    # Use your own host name and system.
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        vpn-confinement.nixosModules.default
+        ./configuration.nix
+        ./vpn.nix
+      ];
+    };
+  };
+}
+```
+
+</Step>
+<Step>
+
+### Store the private key
+
+Keep the key out of your repository and the Nix store. Create a file that only
+root can read, then paste the `PrivateKey` value into it:
+
+```bash
+sudo install -d -m 0700 /var/lib/vpn-confinement/secrets
+sudo install -m 0600 /dev/null /var/lib/vpn-confinement/secrets/vpn.key
+sudoedit /var/lib/vpn-confinement/secrets/vpn.key
+```
+
+If you already use sops-nix or agenix, see
+[Manage keys](./guides/secrets.md).
+
+</Step>
+<Step>
+
+### Declare the tunnel
+
+Copy the values from your provider's file:
+
+```ini tab="Your provider's file"
+[Interface]
+PrivateKey = …
+Address = 10.64.0.2/32, fc00::2/128
+DNS = 10.64.0.1
+
+[Peer]
+PublicKey = 82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4=
+AllowedIPs = 0.0.0.0/0, ::/0
+Endpoint = 192.0.2.1:51820
+```
+
+```nix tab="vpn.nix"
+{ pkgs, ... }:
+{
+  services.vpnConfinement.namespaces.vpn = {
+    dns.servers = [ "10.64.0.1" ]; # DNS
+    wireguard = {
+      privateKeyFile = "/var/lib/vpn-confinement/secrets/vpn.key";
+      addresses = [ "10.64.0.2/32" ]; # Address
+      peer = {
+        publicKey = "82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4="; # PublicKey
+        endpoint = "192.0.2.1:51820"; # Endpoint
+      };
+    };
+  };
+
+  # Prints the public address that confined services use.
+  systemd.services.vpn-check = {
+    vpn.enable = true;
+    serviceConfig = {
+      Type = "oneshot";
+      DynamicUser = true;
+      ExecStart = "${pkgs.curl}/bin/curl -sS https://api.ipify.org";
+    };
+  };
+}
+```
+
+- **Skip the IPv6 values** in `Address` and `DNS`. IPv6 is off unless you set
+  `ipv6.mode = "tunnel"`.
+- **Skip `AllowedIPs`.** All traffic goes through the tunnel.
+- **Use an IP address for `endpoint`.** If the file has a hostname, look it up
+  once with `getent ahostsv4 vpn.example.net`.
+- **`MTU`, `PresharedKey` and `PersistentKeepalive`** map to `wireguard.mtu`,
+  `peer.presharedKeyFile` and `peer.persistentKeepalive`.
+
+<Callout type="warn">
+  Write `privateKeyFile` as a quoted string. A bare path such as `./vpn.key`
+  would copy the key into the world-readable Nix store, so the module rejects
+  it.
+</Callout>
+
+</Step>
+<Step>
+
+### Switch and check
+
+```bash
+sudo nixos-rebuild switch --flake .#my-host
+sudo systemctl start vpn-check
+journalctl -u vpn-check -o cat -n 5
+curl -sS https://api.ipify.org   # the same request from the host
+```
+
+The journal shows your VPN's address, and the last command shows your own. If
+they differ, confinement works.
+
+Then ask the doctor, which checks the tunnel, firewall, DNS and services
+without sending any traffic:
+
+```console
+$ sudo vpn-confinement-doctor
+vpn: OK
+  wg0; balanced profile; service policy profile; DNS strict; IPv6 disable
+  service vpn-check: inactive, no process
+  handshakes: 6 s ago
+```
+
+If something is wrong, it prints the cause and a `fix:` command.
+
+</Step>
+<Step>
+
+### Confine your service
+
+```nix title="vpn.nix"
+systemd.services.my-service.vpn.enable = true;
+```
+
+Replace `my-service` with the unit's name, as shown by `systemctl`. The service
+must run as a non-root user, which most NixOS services already do. Rebuild and
+run the doctor again: it should list the service as `active, in namespace`.
+
+</Step>
+</Steps>
+
+## What happens when the tunnel stops
+
+Stopping the tunnel stops the services that depend on it:
+
+```bash
+sudo systemctl stop wireguard-wg0       # my-service stops too
+sudo systemctl start wireguard-wg0 my-service
+```
+
+If the VPN server becomes unreachable instead, the service keeps running but
+its traffic goes nowhere until the server is back.
+
+## Next steps
+
+- [Open a web UI](./guides/web-ui.md) from the host or your LAN.
+- [Reach host services](./guides/host-services.md) such as a database.
+- [Accept incoming connections](./guides/incoming-ports.md) on a forwarded port.
+- [Confine any service](./guides/confine-a-service.md), including ones that need
+  extra care.
