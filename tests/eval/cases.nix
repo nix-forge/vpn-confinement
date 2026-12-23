@@ -439,7 +439,7 @@ in
             connectToHost.tcp = [ 853 ];
           };
           expect = [
-            "resolver ports 853: a host resolver reached through them resolves names outside the tunnel and bypasses dns.mode = \"strict\". Remove them."
+            "resolver ports 853: a resolver reached through them resolves names outside the tunnel and bypasses dns.mode = \"strict\". Remove them."
           ];
         };
       };
@@ -589,6 +589,16 @@ in
             || builtins.elem "-/run/dbus" proxy.BindReadOnlyPaths
           )
           "connectToHost does not listen on 127.0.0.1:9000 in the namespace, or its proxy is not localhost-only, sandboxed and on its own user"
+      ++ lib.optional (
+        let
+          lan = port: units."vpn-confinement-connect-lan@connect-lan-${port}".serviceConfig;
+        in
+        !lib.hasSuffix " 192.168.1.20:5432" (lan "5432").ExecStart
+        || !lib.hasSuffix " [fd00::20]:443" (lan "9443").ExecStart
+        || (lan "9443").IPAddressAllow != "fd00::20"
+        || (lan "9443").IPAddressDeny != "any"
+        || (lan "9443") ? NetworkNamespacePath
+      ) "connectToLan does not proxy from the host to exactly the one address"
       ++ lib.optional (
         lib.subtractLists units.families-merged.serviceConfig.RestrictAddressFamilies [
           "AF_UNIX"
@@ -1093,7 +1103,7 @@ in
             53
             9050
           ];
-          expect = [ "connectToHost.tcp includes the resolver ports 53" ];
+          expect = [ "includes the resolver ports 53" ];
         };
         connect-dns-acknowledged.ns = {
           connectToHost.tcp = [ 53 ];
@@ -1104,7 +1114,7 @@ in
             connectToHost.tcp = [ 8080 ];
             publishToHost.tcp = [ 8080 ];
           };
-          expect = [ "connectToHost.tcp ports 8080 are also listeners" ];
+          expect = [ "ports 8080 are also listeners" ];
         };
         # connectToHost listens on TCP only, so the same UDP port is free.
         connect-udp.ns = {
@@ -1121,7 +1131,55 @@ in
               }
             ];
           };
-          expect = [ "connectToHost.tcp ports 8081 are also listeners" ];
+          expect = [ "ports 8081 are also listeners" ];
+        };
+        connect-lan.ns = {
+          connectToLan.tcp = [
+            {
+              address = "192.168.1.20";
+              port = 5432;
+            }
+            {
+              address = "fd00::20";
+              port = 443;
+              localPort = 9443;
+            }
+          ];
+        };
+        connect-lan-dns = {
+          ns.connectToLan.tcp = [
+            {
+              address = "192.168.1.1";
+              port = 53;
+              localPort = 5300;
+            }
+          ];
+          expect = [ "includes the resolver ports 53" ];
+        };
+        connect-lan-clash = {
+          ns = {
+            connectToHost.tcp = [ 8082 ];
+            connectToLan.tcp = [
+              {
+                address = "192.168.1.20";
+                port = 8082;
+              }
+            ];
+            publishToHost.tcp = [ 8082 ];
+          };
+          expect = [
+            "ports 8082 are also listeners"
+            "use the namespace ports 8082 more than once"
+          ];
+        };
+        mdns-without-avahi = {
+          ns.publishToLan.tcp = [
+            {
+              port = 18095;
+              mdns.name = "Web";
+            }
+          ];
+          expect = [ "needs the host's Avahi" ];
         };
         # A repeated port is one listener; a second host port is another.
         published.ns = {
@@ -1263,6 +1321,284 @@ in
     cases.alone = {
       anchor = "services.vpnConfinement.namespaces.vpnapps";
       noWarn = [ "" ];
+    };
+  };
+
+  # The port that a provider assigns.
+  port-forwarding = {
+    modules = [
+      (mkNamespace {
+        name = "vpnapps";
+        interface = "wg0";
+        ns = {
+          portForwarding.enable = true;
+          publishToLocalhost.tcp = [ 8080 ];
+        };
+      })
+      (mkNamespace {
+        name = "plain";
+        interface = "wg-plain";
+      })
+    ];
+    check =
+      config:
+      let
+        units = config.systemd.services;
+        app = units.port-app;
+        restart = units.${names.portChangedUnit "vpnapps"}.serviceConfig.ExecStart;
+      in
+      lib.optional (
+        !lib.elem "-${(names.portForwardingOutputs "vpnapps").environment}" app.serviceConfig.EnvironmentFile
+        || !lib.elem "${names.portForwardingUnit "vpnapps"}.service" app.after
+        || !lib.hasInfix " try-restart port-app.service" restart
+      ) "port-app does not get the forwarded port, or no restart when it changes"
+      ++ lib.optional (
+        units ? ${names.portForwardingUnit "plain"}
+      ) "a namespace without portForwarding has its unit";
+    cases = services {
+      port-app.service.vpn.forwardedPortVariable = "PORT";
+      port-elsewhere = {
+        service.vpn = {
+          namespace = "plain";
+          forwardedPortVariable = "PORT";
+        };
+        expect = [ "needs services.vpnConfinement.namespaces.plain.portForwarding.enable" ];
+      };
+      port-bind = {
+        service.vpn = {
+          forwardedPortVariable = "PORT";
+          restrictBind = true;
+        };
+        expect = [ "known only at run time" ];
+      };
+    };
+  };
+
+  containers =
+    let
+      container = settings: {
+        virtualisation.oci-containers.containers = lib.mapAttrs (
+          _: lib.recursiveUpdate { image = "app"; }
+        ) settings;
+      };
+      refused = lib.mapAttrs (
+        name: case: {
+          anchor = "virtualisation.oci-containers.containers.${name}";
+          module = container { ${name} = lib.recursiveUpdate { vpn.enable = true; } case.settings; };
+          inherit (case) expect;
+        }
+      );
+    in
+    {
+      modules = [
+        {
+          # nixpkgs reads both for a container of another user.
+          users.users.alice = {
+            isNormalUser = true;
+            linger = false;
+          };
+        }
+        (mkNamespace {
+          name = "vpnapps";
+          interface = "wg0";
+        })
+        (mkNamespace {
+          name = "assured";
+          interface = "wg-assured";
+          ns.servicePolicy = "enforced";
+        })
+        { services.vpnConfinement.defaultNamespace = "vpnapps"; }
+        (container {
+          free.ports = [ "8081:80" ];
+          app = {
+            vpn.enable = true;
+            capabilities.CHOWN = true;
+            extraOptions = [ "--memory=1g" ];
+            volumes = [
+              "/var/lib/app:/data"
+              "named:/cache"
+            ];
+          };
+        })
+      ];
+      check =
+        config:
+        let
+          inherit (config.virtualisation.oci-containers.containers) app free;
+          unit = config.systemd.services.podman-app;
+        in
+        lib.optional (
+          app.networks != [ "ns:/run/netns/vpnapps" ]
+          || !lib.any (lib.hasSuffix ":/etc/resolv.conf:ro") app.volumes
+          || !lib.elem "wireguard-wg0.service" unit.bindsTo
+          || !lib.elem "wireguard-wg0.target" unit.after
+        ) "the container app does not join the namespace, its resolver and its tunnel"
+        ++ lib.optional (
+          free.networks != [ ] || free.volumes != [ ]
+        ) "a container without vpn.enable changed";
+      cases =
+        refused {
+          published = {
+            settings.ports = [ "8080:80" ];
+            expect = [ "ports has no effect" ];
+          };
+          networked = {
+            settings.networks = [ "bridge" ];
+            expect = [ "networks is set by vpn-confinement" ];
+          };
+          privileged = {
+            settings.privileged = true;
+            expect = [ "privileged lets the container" ];
+          };
+          capable = {
+            settings.capabilities.NET_ADMIN = true;
+            expect = [ "grants NET_ADMIN" ];
+          };
+          rootless = {
+            settings.podman.user = "alice";
+            expect = [ "podman.user must be root" ];
+          };
+          options = {
+            settings.extraOptions = [
+              "--network=host"
+              "-v/run:/run"
+              "-itv/run:/run"
+              "--rootfs"
+              "-eMODE=private"
+              "--memory=1g"
+            ];
+            expect = [ "Podman options --network=host, -v/run:/run, -itv/run:/run, --rootfs in" ];
+          };
+          mounted = {
+            settings.volumes = [
+              "/var/run/docker.sock:/var/run/docker.sock"
+              "/run:/host/run:ro"
+              "/nix/var/nix/daemon-socket:/nix/var/nix/daemon-socket"
+              "/:/host"
+            ];
+            expect = [ "docker.sock:/var/run/docker.sock, /run:/host/run:ro, /nix/var" ];
+          };
+          hidden = {
+            settings.volumes = [
+              "./run:/host"
+              "/proc/1/root/run:/host2"
+            ];
+            expect = [ "volumes mounts ./run:/host, /proc/1/root/run:/host2, which" ];
+          };
+          resolver = {
+            settings.volumes = [ "/etc/hosts:/etc/hosts" ];
+            expect = [ "must keep the /etc/hosts that vpn-confinement mounts" ];
+          };
+          resolverless = {
+            settings.volumes = lib.mkForce [ ];
+            expect = [ "must keep the /etc/resolv.conf and /etc/hosts" ];
+          };
+          assured = {
+            settings.vpn.namespace = "assured";
+            expect = [ "rejects containers" ];
+          };
+          unknown = {
+            settings.vpn.namespace = "missing";
+            expect = [ "unknown or disabled namespace missing" ];
+          };
+        }
+        // {
+          # The setting of services, on the unit of a container.
+          unit = {
+            anchor = "systemd.services.podman-other";
+            module.imports = [
+              (container { other = { }; })
+              { systemd.services.podman-other.vpn.enable = true; }
+            ];
+            expect = [ "vpn.enable confines Podman and not the container" ];
+          };
+          variable = {
+            anchor = "systemd.services.podman-told";
+            module.imports = [
+              (container { told.vpn.enable = true; })
+              { systemd.services.podman-told.vpn.forwardedPortVariable = "PORT"; }
+            ];
+            expect = [ "A container cannot use it" ];
+          };
+        };
+    };
+
+  # The host's Avahi announces ports only if it is allowed to.
+  announced =
+    let
+      announcing = publish: {
+        modules = [
+          (mkNamespace {
+            name = "vpnapps";
+            interface = "wg0";
+            ns.publishToLan.tcp = [
+              {
+                port = 8080;
+                mdns.name = "Web";
+              }
+            ];
+          })
+          {
+            services.avahi = {
+              enable = true;
+              settings = { inherit publish; };
+            };
+          }
+        ];
+      };
+    in
+    announcing {
+      disable-publishing = false;
+      publish-addresses = true;
+    }
+    // {
+      check =
+        config:
+        lib.optional (
+          config.services.avahi.extraServiceFiles == { }
+        ) "the host does not announce the published port";
+      cases = { };
+    };
+  announced-default = {
+    modules = [
+      (mkNamespace {
+        name = "vpnapps";
+        interface = "wg0";
+        ns.publishToLan.tcp = [
+          {
+            port = 8080;
+            mdns.name = "Web";
+          }
+        ];
+      })
+      { services.avahi.enable = true; }
+    ];
+    cases.silent = {
+      anchor = "services.vpnConfinement.namespaces.vpnapps";
+      expect = [ "in services.avahi.settings.publish, disable-publishing = false" ];
+    };
+  };
+
+  # Docker has no way to join a namespace by path.
+  docker = {
+    modules = [
+      (mkNamespace {
+        name = "vpnapps";
+        interface = "wg0";
+      })
+      {
+        virtualisation.oci-containers = {
+          backend = "docker";
+          containers.app = {
+            image = "app";
+            vpn.enable = true;
+          };
+        };
+      }
+    ];
+    cases.app = {
+      anchor = "virtualisation.oci-containers.containers.app";
+      expect = [ "backend = \"podman\"" ];
     };
   };
 

@@ -180,6 +180,17 @@ let
             publishToLan and ingress.fromTunnel.
           '';
         };
+        forwardedPortVariable = mkOption {
+          type = types.nullOr vpnTypes.environmentVariable;
+          default = null;
+          example = "QBT_TORRENTING_PORT";
+          description = ''
+            Environment variable that gives this service the port from the
+            namespace's portForwarding. The service waits up to 20 seconds for
+            the first port, starts without the variable if there is none, and
+            restarts when the port changes.
+          '';
+        };
         # Deprecated; assertions/unit.nix warns about it.
         extraAddressFamilies = mkOption {
           type = types.listOf vpnTypes.addressFamily;
@@ -247,6 +258,12 @@ let
                 map (port: "tcp:${toString port}") (lib.unique bindTcp)
                 ++ map (port: "udp:${toString port}") (lib.unique bindUdp);
             };
+          })
+          (mkIf (config.vpn.forwardedPortVariable != null) {
+            wants = [ "${names.portForwardingUnit name}.service" ];
+            after = [ "${names.portForwardingUnit name}.service" ];
+            # PID 1 reads it on the host, so the private /run does not matter.
+            serviceConfig.EnvironmentFile = [ "-${(names.portForwardingOutputs name).environment}" ];
           })
           (mkIf (config.vpn.hardeningProfile == "strict") { serviceConfig = strict; })
         ]))

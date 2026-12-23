@@ -72,9 +72,17 @@ let
       ipv6Addresses = (addresses.splitFamilies (wgConfig.ips or [ ])).ipv6;
       ipv6PeerRanges = (addresses.splitFamilies (concatMap (peer: peer.allowedIPs or [ ]) peers)).ipv6;
       socketNamespace = names.socketNamespace ns;
-      hostResolverPorts = lib.intersectLists [ 53 853 ] ns.connectToHost.tcp;
+      lanPorts = lib.unique ns.connectToLan.tcp;
+      hostResolverPorts = lib.intersectLists [ 53 853 ] (
+        ns.connectToHost.tcp ++ map (entry: entry.port) lanPorts
+      );
+      localPorts = lib.unique ns.connectToHost.tcp ++ map (entry: entry.localPort) lanPorts;
+      repeatedPorts = lib.unique (
+        builtins.filter (port: lib.count (other: other == port) localPorts > 1) localPorts
+      );
+      announced = builtins.filter (entry: entry.mdns != null) ns.publishToLan.tcp;
       connectClash = lib.unique (
-        lib.intersectLists ns.connectToHost.tcp (
+        lib.intersectLists localPorts (
           ns.publishToHost.tcp ++ map (entry: entry.port) (proxiedPorts ns) ++ ns.ingress.fromTunnel.tcp
         )
       );
@@ -125,10 +133,25 @@ let
           "${p}.wireguard.peer is ignored because ${w} also sets privateKeyFile, ips or peers. Use either the wireguard.peer shorthand or ${w}, not both."
         )
         (check (connectClash == [ ])
-          "${p}.connectToHost.tcp ports ${concatStringsSep ", " (map toString connectClash)} are also listeners in publishToHost.tcp, publishToLocalhost.tcp, publishToLan.tcp or ingress.fromTunnel.tcp. A port in the namespace cannot both reach a host service and accept connections; use different ports."
+          "${p}.connectToHost.tcp or connectToLan.tcp ports ${concatStringsSep ", " (map toString connectClash)} are also listeners in publishToHost.tcp, publishToLocalhost.tcp, publishToLan.tcp or ingress.fromTunnel.tcp. A port in the namespace cannot both lead outside and accept connections; use different ports."
+        )
+        (check (repeatedPorts == [ ])
+          "${p}.connectToHost.tcp and connectToLan.tcp use the namespace ports ${concatStringsSep ", " (map toString repeatedPorts)} more than once. Set another localPort in connectToLan.tcp."
+        )
+        (check
+          (
+            announced == [ ]
+            || (
+              config.services.avahi.enable
+              && !config.services.avahi.settings.publish.disable-publishing
+              # Without it, the name of the host in the announcement has no address.
+              && config.services.avahi.settings.publish.publish-addresses
+            )
+          )
+          "${p}.publishToLan.tcp with mdns needs the host's Avahi, which announces the port. Set services.avahi.enable = true, and in services.avahi.settings.publish, disable-publishing = false and publish-addresses = true."
         )
         (check (hostResolverPorts == [ ] || ns.dns.allowHostResolverIPC)
-          "${p}.connectToHost.tcp includes the resolver ports ${concatStringsSep ", " (map toString hostResolverPorts)}: a host resolver reached through them resolves names outside the tunnel and bypasses dns.mode = \"strict\". Remove them${
+          "${p}.connectToHost.tcp or connectToLan.tcp includes the resolver ports ${concatStringsSep ", " (map toString hostResolverPorts)}: a resolver reached through them resolves names outside the tunnel and bypasses dns.mode = \"strict\". Remove them${
             lib.optionalString (
               !highAssurance
             ) ", or set dns.allowHostResolverIPC = true to accept host name resolution"

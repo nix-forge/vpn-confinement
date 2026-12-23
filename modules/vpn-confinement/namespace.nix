@@ -32,6 +32,7 @@ let
   ip = lib.getExe' pkgs.iproute2 "ip";
   nft = lib.getExe pkgs.nftables;
   mkdir = lib.getExe' pkgs.coreutils "mkdir";
+  rm = lib.getExe' pkgs.coreutils "rm";
   sysctl = lib.getExe' pkgs.procps "sysctl";
   netnsUnit = name: "${names.netnsUnit name}.service";
   pinningUnit = name: "${names.endpointPinningUnit name}.service";
@@ -98,6 +99,13 @@ let
         CapabilityBoundingSet = [
           "CAP_NET_ADMIN"
           "CAP_SYS_ADMIN"
+        ];
+        # The services stop with the namespace, so none of them has an old
+        # forwarded port. Otherwise they would restart while they start, and some
+        # programs then hang. "+": the files belong to another user. Also without
+        # portForwarding, because a changed command restarts the tunnel.
+        ExecStopPost = [
+          "+${rm} -f ${lib.concatStringsSep " " (lib.attrValues (names.portForwardingOutputs name))}"
         ];
       };
       reloadTriggers = [ policy.file ];

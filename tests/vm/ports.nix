@@ -1,5 +1,6 @@
 # Ports of a confined service: publishToLocalhost and publishToLan from the host
-# and its network, and port changes that keep the tunnel and open connections.
+# and its network, connectToLan to that network, and port changes that keep the
+# tunnel and open connections.
 { lib, ... }:
 let
   common = import ../common.nix;
@@ -17,6 +18,17 @@ in
       pkgs.curl
       pkgs.socat
     ];
+    # This machine is on the local network and at the end of the tunnel, so it
+    # answers with the address that a client came from.
+    systemd.services.whence = {
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig.ExecStart = "${lib.getExe pkgs.socat} TCP-LISTEN:8090,fork,reuseaddr EXEC:${pkgs.writeShellScript "whence" ''
+        while read -r line && [ "$line" != $'\r' ]; do :; done
+        printf 'HTTP/1.0 200 OK\r\n\r\n%s\n' "$SOCAT_PEERADDR"
+      ''}";
+    };
+    # Looks for announcements, as a machine on the local network does.
+    services.avahi.enable = true;
   };
 
   nodes.client =
@@ -43,12 +55,28 @@ in
           {
             port = 8080;
             hostPort = 9090;
+            mdns.name = "Web & more on %h";
+          }
+        ];
+        connectToLan.tcp = [
+          {
+            address = nodes.provider.networking.primaryIPAddress;
+            port = 8090;
+            localPort = 8181;
           }
         ];
         ingress.fromTunnel.tcp = [
           7000
           7002
         ];
+      };
+
+      services.avahi = {
+        enable = true;
+        settings.publish = {
+          disable-publishing = false;
+          publish-addresses = true;
+        };
       };
 
       systemd.services = {
@@ -104,6 +132,7 @@ in
     { nodes, ... }:
     let
       client = nodes.client.networking.primaryIPAddress;
+      lan = nodes.provider.networking.primaryIPAddress;
     in
     ''
       def running():
@@ -136,6 +165,16 @@ in
           run = "vpn-confinement-run vpn curl -s --max-time 5"
           client.succeed(f"{run} http://${tunnel.server4}:8080 | grep -q canary")
           client.fail(f"{run} http://${client}:9090")
+
+      with subtest("connectToLan reaches one port of another machine, and only that"):
+          assert client.succeed(f"{run} http://127.0.0.1:8181").strip() == "${client}"
+          assert client.succeed(f"{run} http://${lan}:8090").strip() == "${tunnel.a4}"
+
+      with subtest("the host announces a published port over mDNS"):
+          found = provider.wait_until_succeeds(
+              "avahi-browse --resolve --terminate --parsable _http._tcp | grep '^=;eth1;IPv4;'", timeout=60
+          )
+          assert "Web\\032\\038\\032more\\032on\\032client;" in found and ";client.local;" in found and ";9090;" in found, found
 
       with subtest("a policy change keeps the tunnel, the services and allowed connections"):
           before = running()

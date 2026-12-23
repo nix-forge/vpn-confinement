@@ -50,6 +50,9 @@
           vm-services = vmTest ../../tests/vm/services.nix;
           vm-config-file = vmTest ../../tests/vm/config-file.nix;
           vm-ports = vmTest ../../tests/vm/ports.nix;
+          vm-port-forwarding = vmTest ../../tests/vm/port-forwarding.nix;
+          vm-containers = vmTest ../../tests/vm/containers.nix;
+          vm-desktop = vmTest ../../tests/vm/desktop.nix;
         };
     in
     {
@@ -59,6 +62,8 @@
           doctor-clippy = clippy config.packages.doctor;
           config-file = unitTests config.packages.config-file;
           config-file-clippy = clippy config.packages.config-file;
+          port-forwarding = unitTests config.packages.port-forwarding;
+          port-forwarding-clippy = clippy config.packages.port-forwarding;
           test-tools-clippy = clippy (pkgs.callPackage ../../tests/tools/package.nix { });
 
           options-doc-generation = config.packages.options-doc-json;

@@ -78,6 +78,7 @@ let
       resolvers6 = resolvers "ipv6" dns.ipv6;
       strictDns = ns.dns.mode == "strict";
       allowList = ns.egress.mode == "allowList";
+      forwarding = ns.portForwarding.enable;
       inherit (ns.egress) allowedCidrs allowedTcpPorts allowedUdpPorts;
       cidrs = addresses.splitFamilies allowedCidrs;
       # One rule per destination family, or one unrestricted rule without CIDRs.
@@ -99,6 +100,9 @@ let
     in
     ''
       ${lib.optionalString fromFile (emptySets "dns" "")}
+      ${lib.optionalString forwarding ''
+        set ${names.forwardedPortsSet} { type inet_service; flags timeout; }
+      ''}
       ${lib.optionalString allowList (
         intervalSet "allowed_ipv4" "ipv4_addr" cidrs.ipv4
         + lib.optionalString ipv6 (intervalSet "allowed_ipv6" "ipv6_addr" cidrs.ipv6)
@@ -123,6 +127,7 @@ let
             ++ perProtocol ns.ingress.fromTunnel (
               protocol: ports: ''iifname "${wg}" ${protocol} dport ${ports} accept''
             )
+            ++ optional forwarding ''iifname "${wg}" meta l4proto { tcp, udp } th dport @${names.forwardedPortsSet} accept''
           )}
         }
 
@@ -151,7 +156,10 @@ let
             ++ perProtocol ns.ingress.fromTunnel (
               protocol: ports: "${out} ${protocol} sport ${ports} ${answers} accept"
             )
+            ++ optional forwarding "${out} meta l4proto { tcp, udp } th sport @${names.forwardedPortsSet} ${answers} accept"
             ++ [ "${out} ct direction reply drop" ]
+            # NAT-PMP, for the port-forwarding unit.
+            ++ optional forwarding "${out} ip daddr ${ns.portForwarding.gateway} udp dport 5351 accept"
             # The configured resolvers stay reachable in every mode.
             ++ optional (
               resolvers4 != null

@@ -20,6 +20,9 @@ rec {
   configFileUnit = name: "vpn-confinement-config-file@${name}";
   endpointPinningUnit = name: "vpn-confinement-endpoint-pinning@${name}";
   endpointResolverUnit = name: "vpn-confinement-endpoint-resolver@${name}";
+  portForwardingUnit = name: "vpn-confinement-port-forwarding@${name}";
+  # A path unit and its service.
+  portChangedUnit = name: "vpn-confinement-port-changed@${name}";
   # The nixpkgs name, also when config-file.nix defines the tunnel: the service
   # creates the interface, and the target of the same name is reached when its
   # peers and routes are set.
@@ -36,14 +39,17 @@ rec {
     [ "${target}.target" ] ++ targets.${target}.wants or [ ];
 
   # A socket and its service per proxied port, by option: connect-host,
-  # publish-localhost or publish-lan, and the port on the host.
+  # connect-lan, publish-localhost or publish-lan, and the port it listens on.
   proxyUnit =
     kind: name: port:
     "vpn-confinement-${kind}@${name}-${toString port}";
   proxyUser = unit: "vpnc-proxy-${shortHash unit}";
+  portForwardingUser = name: "vpnc-port-${shortHash name}";
 
   # Paths.
   netnsPath = name: "/run/netns/${name}";
+  # Podman's name for a namespace that it joins.
+  containerNetwork = name: "ns:${netnsPath name}";
   # Under /etc. A fixed path, so that a policy change does not change the unit.
   # systemd then reloads it, and the tunnel and its services keep running.
   policyFile = name: "vpn-confinement/${name}/policy.nft";
@@ -65,10 +71,23 @@ rec {
       # For the endpoint resolver. Absent when no endpoint is a host name.
       endpoints = "endpoints.json";
     };
+  # Also under /run, but written by an unprivileged unit, so apart from the keys.
+  portForwardingRuntimeDirectory = name: "vpn-confinement-port/${name}";
+  portForwardingOutputs =
+    name:
+    lib.mapAttrs (_: file: "/run/${portForwardingRuntimeDirectory name}/${file}") {
+      # EnvironmentFile of the services that get the port.
+      environment = "environment";
+      # Opens the port again after the firewall was replaced.
+      rules = "rules.nft";
+      # Exists when running services have to read the environment again.
+      changed = "changed";
+    };
 
   # nftables tables of family inet. The first is the only table in its
   # namespace; the others share the host's with everything else there.
   namespaceTable = "vpnc";
+  forwardedPortsSet = "forwarded_ports";
   endpointPinningTable = name: "vpn-confinement-endpoint-pinning-${name}";
   hostLinkTable = name: "vpn-confinement-host-link-${name}";
 

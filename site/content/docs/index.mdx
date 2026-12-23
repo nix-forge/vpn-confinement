@@ -24,6 +24,8 @@ the WireGuard interface.
 - **Sandbox:** the service runs as a non-root user and cannot ask host daemons
   to make connections for it.
 
+It also confines [Podman containers](./guides/containers.md) and
+[single programs](./guides/run-a-command.md).
 [Architecture](./concepts/architecture.md) has the full picture.
 
 ## Is it for you?
@@ -34,12 +36,11 @@ torrent client or an indexer manager.
 
 Look elsewhere if you need the following:
 
-| You need                     | Use instead                                                                              |
-| ---------------------------- | ---------------------------------------------------------------------------------------- |
-| The whole machine on the VPN | A regular WireGuard or provider client with a kill switch                                |
-| OpenVPN, or containers       | A container-based client such as [gluetun](https://github.com/qdm12/gluetun)             |
-| Desktop apps on the VPN      | [Maroka-chan/VPN-Confinement](./concepts/comparison.md), which has a `vpntunnel` command |
-| Anonymity                    | A tool built for it, such as Tor. A VPN moves trust to its operator                      |
+| You need                     | Use instead                                                                  |
+| ---------------------------- | ---------------------------------------------------------------------------- |
+| The whole machine on the VPN | A regular WireGuard or provider client with a kill switch                    |
+| OpenVPN, or Docker           | A container-based client such as [gluetun](https://github.com/qdm12/gluetun) |
+| Anonymity                    | A tool built for it, such as Tor. A VPN moves trust to its operator          |
 
 [Comparison](./concepts/comparison.md) covers the alternatives in more detail,
 and the [threat model](./concepts/threat-model.md) says what is and is not

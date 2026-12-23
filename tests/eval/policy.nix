@@ -117,6 +117,10 @@ let
           tcp = lib.optional combo.publish 51413;
           udp = lib.optional combo.publish 51413;
         };
+        portForwarding = {
+          enable = lib.mod index 3 == 0;
+          gateway = "10.2.0.1";
+        };
         # Different ports per protocol, and namespaces that publish only one,
         # so a rule for the wrong protocol cannot pass.
         publishToHost = {
@@ -286,6 +290,7 @@ in
         dnsServers = ns.dns.servers;
         publishToHost = { inherit (ns.publishToHost) tcp udp; };
         inherit (ns.ingress) fromTunnel;
+        gateway = if ns.portForwarding.enable then ns.portForwarding.gateway else null;
         inherit (ns.derived.hostLink) nsInterface hostInterface;
         hostAddress = ns.derived.hostLink.hostAddressIPv4;
         # The script names the policy by its place under /etc.

@@ -17,6 +17,16 @@ New, and nothing to change for existing configurations:
   most reverse proxies, and `publishToHost.udp` publishes UDP.
 - [`vpn-confinement-run`](../guides/run-a-command.md) runs one command in a
   namespace.
+- [`portForwarding`](../guides/incoming-ports.md#a-port-that-the-provider-assigns)
+  requests and renews a port over NAT-PMP, as Proton VPN offers it, and gives it to
+  a service.
+- [`connectToLan.tcp`](../guides/host-services.md#use-another-machine-on-your-lan)
+  reaches single ports of other machines on the LAN.
+- [Podman containers](../guides/containers.md) can use a namespace.
+- `publishToLan` ports can be
+  [announced over mDNS](../guides/web-ui.md#announce-it-on-the-network).
+- `vpn-confinement-run --desktop` runs
+  [desktop apps](../guides/run-a-command.md#run-a-desktop-app).
 - Programs in a namespace can use `ping` without privileges, if the host allows
   it.
 - NixOS 26.11 is supported and tested.
@@ -61,12 +71,13 @@ Changed behavior:
   - `socketNamespace` is null for the host's namespace, also when the option is
     `"init"`.
   - `units`, with the name of each unit, and `configFile` are new.
+  - `containers` and `forwardedPortsSet` are new.
 
-  Outside `configured`, `units` can list two more units, and problems can have the
-  new codes `publish` and `endpoint`.
+  Outside `configured`, `forwardedPort` is new, `units` can list three more units,
+  and problems can have the new codes `publish`, `endpoint` and `forwarding`.
 
-- The first build compiles one more small Rust program if you use
-  `wireguard.configFile`.
+- The first build compiles one more small Rust program each if you use
+  `wireguard.configFile` or `portForwarding`.
 
 ## Doctor in Rust (after commit `1409fc4`)
 
@@ -76,7 +87,7 @@ Changed behavior:
   after a nixpkgs update, takes about half a minute more and may download the
   Rust compiler.
 - The flake package `options-doc-markdown` is replaced by `options-doc-json`.
-  `doctor`, `doctor-fuzz` and `config-file` are new.
+  `doctor`, `doctor-fuzz`, `config-file` and `port-forwarding` are new.
 
 ## Private `/run` (after commit `a043ebf`)
 

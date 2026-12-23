@@ -118,14 +118,16 @@ const groups: Group[] = [
   {
     title: "Ports and host access",
     intro:
-      "Who may connect to confined services, and which host services they may reach. Everything is closed by default.",
+      "Who may connect to confined services, and which services on the host and the LAN they may reach. Everything is closed by default.",
     strip: namespace,
     prefixes: [
       "publishToLocalhost.",
       "publishToLan.",
       "publishToHost.",
       "connectToHost.",
+      "connectToLan.",
       "ingress.",
+      "portForwarding.",
       "hostLink.",
     ],
   },
@@ -147,6 +149,7 @@ const groups: Group[] = [
       "vpn.hardeningProfile",
       "vpn.hostRuntimePaths",
       "vpn.restrictBind",
+      "vpn.forwardedPortVariable",
       "vpn.",
     ],
   },
@@ -156,6 +159,14 @@ const groups: Group[] = [
     strip: "systemd.sockets.<name>.",
     prefixes: ["vpn."],
     anchor: "socket-",
+  },
+  {
+    title: "Container options",
+    intro:
+      "Set on a container, under `virtualisation.oci-containers.containers.<name>`.",
+    strip: "virtualisation.oci-containers.containers.<name>.",
+    prefixes: ["vpn."],
+    anchor: "container-",
   },
 ];
 

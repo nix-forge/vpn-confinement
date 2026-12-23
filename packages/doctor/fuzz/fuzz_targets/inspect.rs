@@ -25,8 +25,10 @@ static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
         "namespaces": { "proc": {
             "allowInsecureKeyMaterial": true,
             "configFile": null,
+            "containers": [],
             "dns": "strict",
             "exceptions": [],
+            "forwardedPortsSet": "forwarded_ports",
             "helperSockets": [],
             "hostLink": {
                 "hostAddressIPv4": "169.254.1.1", "hostInterface": "vh",
@@ -51,7 +53,7 @@ static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
             },
             "units": {
                 "configFile": null, "endpointPinning": "pinning",
-                "endpointResolver": "resolver", "netns": "netns",
+                "endpointResolver": "resolver", "portForwarding": "forwarding", "netns": "netns",
                 "wireguard": "wireguard-wg0",
             },
         } },

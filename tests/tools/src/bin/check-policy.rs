@@ -21,6 +21,8 @@ use std::{env, fs};
 use serde::Deserialize;
 use serde_json::Value;
 
+/// Added to the set of forwarded ports, as the port-forwarding unit does.
+const FORWARDED_PORT: &str = "53186";
 const RESOLVER_PORTS: [&str; 4] = ["53", "853", "5353", "5355"];
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -36,6 +38,8 @@ struct Entry {
     dns_servers: Vec<IpAddr>,
     publish_to_host: Ports,
     from_tunnel: Ports,
+    /// The NAT-PMP gateway, if a port is forwarded.
+    gateway: Option<IpAddr>,
     ns_interface: Option<String>,
     host_interface: Option<String>,
     host_address: Option<String>,
@@ -147,6 +151,8 @@ fn elements(right: &Value, sets: &Sets) -> BTreeSet<String> {
             let prefix = &value["prefix"];
             format!("{}/{}", text(&prefix["addr"]), prefix["len"])
         }
+        // An element with a timeout.
+        Value::Object(value) if value.contains_key("elem") => value["elem"]["val"].to_string(),
         value => value.to_string(),
     }))
 }
@@ -276,6 +282,7 @@ impl Packet {
             ("nfproto".into(), nfproto),
             ("l4proto".into(), protocol),
             ("th dport".into(), port),
+            ("th sport".into(), "40000"),
             (format!("{protocol} dport"), port),
             ("ct state".into(), "new"),
         ] {
@@ -452,6 +459,7 @@ impl Policy {
             self.check_host_link(entry, &mut expect)?;
         }
         self.check_open_connections(entry, &mut expect)?;
+        self.check_forwarded_port(entry, &mut expect)?;
         // With someone else's address at either end, this would open a flow
         // whose later packets pass on the tunnel.
         for (source, target, fate) in [
@@ -531,6 +539,35 @@ impl Policy {
                 let packet = open(packet, "reply");
                 expect(fate, what("answer from"), &self.output, &packet);
             }
+        }
+        Ok(())
+    }
+
+    /// The port that the provider assigns is open for its lease, both ways. The
+    /// gateway that assigns it stays reachable under an allow list.
+    fn check_forwarded_port(&self, entry: &Entry, expect: &mut Expect) -> Result<()> {
+        use Verdict::{Accept, Drop};
+        let peer: IpAddr = "198.51.100.1".parse()?;
+        let wg = &entry.interface;
+        for protocol in ["tcp", "udp"] {
+            for port in [FORWARDED_PORT, "53187"] {
+                let open = entry.gateway.is_some() && port == FORWARDED_PORT;
+                let fate = if open { Accept } else { Drop };
+                let what = |what| format!("{what} forwarded {protocol} port {port}");
+                let packet = Packet::new(wg, peer, protocol, port, true);
+                expect(fate, what("new connection to"), &self.input, &packet);
+                let packet = Packet::new(wg, peer, protocol, "40000", false)
+                    .with("th sport", port)
+                    .with(&format!("{protocol} sport"), port)
+                    .with("ct state", "established")
+                    .with("ct direction", "reply");
+                expect(fate, what("answer from"), &self.output, &packet);
+            }
+        }
+        if let Some(gateway) = entry.gateway {
+            let packet = Packet::new(wg, gateway, "udp", "5351", false);
+            let what = "NAT-PMP to the gateway".into();
+            expect(Accept, what, &self.output, &packet);
         }
         Ok(())
     }
@@ -638,7 +675,19 @@ fn check(entry: &Entry) -> Result<Vec<String>> {
     let &[path] = &*policies else {
         return Err(format!("expected one rendered policy, found {policies:?}").into());
     };
-    let (objects, restored) = load(path)?;
+    let (mut objects, restored) = load(path)?;
+    if entry.gateway.is_some() {
+        let element = format!("{{ {FORWARDED_PORT} timeout 60s }}");
+        nft(&[
+            "add",
+            "element",
+            "inet",
+            "vpnc",
+            "forwarded_ports",
+            &element,
+        ])?;
+        objects = ruleset()?;
+    }
     let mut errors = match Policy::read(&objects) {
         Err(errors) => errors,
         Ok(policy) => [policy.check_shapes(entry), policy.check_packets(entry)?].concat(),

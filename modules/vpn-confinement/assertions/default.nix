@@ -30,6 +30,10 @@ let
     what: values:
     check (duplicates values == [ ])
       "${what} must be unique across enabled namespaces; duplicated: ${concatStringsSep ", " (duplicates values)}.";
+  sandbox = import ../sandbox.nix {
+    inherit lib pkgs;
+    systemd = config.systemd.package;
+  };
   proxiedPorts = ns: lib.unique ns.publishToLocalhost.tcp ++ lib.unique ns.publishToLan.tcp;
   # Namespaces by WireGuard interface. A shared interface gets one message;
   # the checks that would only repeat it are skipped.
@@ -57,13 +61,12 @@ let
         check
         namespaces
         ;
-      inherit
-        (import ../sandbox.nix {
-          inherit lib pkgs;
-          systemd = config.systemd.package;
-        })
-        libraryPath
-        ;
+      inherit (sandbox) libraryPath;
+    })
+    (import ./container.nix {
+      inherit lib config check;
+      maskedPaths = (sandbox.ipcMasks false).InaccessiblePaths;
+      inherit (sandbox) containerVolumes;
     })
   ];
 in
@@ -71,8 +74,16 @@ in
   config = lib.mkMerge [
     {
       assertions = [
-        (check (cfg.enable || (confined services == { } && confined sockets == { }))
-          "vpn-enabled services or sockets require services.vpnConfinement.enable = true; refusing to run without confinement. Declare a namespace in services.vpnConfinement.namespaces; enable defaults to true once one exists."
+        (check
+          (
+            cfg.enable
+            || (
+              confined services == { }
+              && confined sockets == { }
+              && confined config.virtualisation.oci-containers.containers == { }
+            )
+          )
+          "vpn-enabled services, sockets or containers require services.vpnConfinement.enable = true; refusing to run without confinement. Declare a namespace in services.vpnConfinement.namespaces; enable defaults to true once one exists."
         )
       ];
     }

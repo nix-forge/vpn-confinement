@@ -61,8 +61,8 @@ The pair is created with its namespace end already inside the namespace, after
 IPv6 is disabled there. Namespace input accepts only the host address on the
 `publishToHost` ports, each for its own protocol, and output carries only
 replies on those connections. The confined side cannot open connections to the
-host or the LAN; for a host TCP service it needs, use
-[`connectToHost`](#proxied-ports).
+host or the LAN; for a TCP service there that it needs, use
+[`connectToHost` or `connectToLan`](#proxied-ports).
 
 UDP has no connections, so a reply there is a datagram from the published port
 back to the host address and port that last sent to it. Connection tracking
@@ -87,19 +87,20 @@ both veth ends unmanaged.
 
 ## Proxied ports
 
-`connectToHost`, `publishToLocalhost` and `publishToLan` carry single TCP ports
-between the host and the namespace without a network path between them. A systemd
+`connectToHost`, `connectToLan`, `publishToLocalhost` and `publishToLan` carry
+single TCP ports into or out of the namespace without a network path. A systemd
 socket listens on one side and hands each connection to `systemd-socket-proxyd`
-on the other, which connects to `127.0.0.1` there:
+on the other, which connects to one address there:
 
 | Option | Listens on | Connects to |
 | --- | --- | --- |
 | `connectToHost.tcp` | `127.0.0.1` in the namespace | `127.0.0.1` on the host |
+| `connectToLan.tcp` | `127.0.0.1` in the namespace | one private address, from the host |
 | `publishToLocalhost.tcp` | `127.0.0.1` and `::1` on the host | `127.0.0.1` in the namespace |
 | `publishToLan.tcp` | every address of the host | `127.0.0.1` in the namespace |
 
 Each proxy runs as its own dynamic user without capabilities, may reach only
-loopback addresses, and gets the confined services' private `/run` and host IPC
+that address, and gets the confined services' private `/run` and host IPC
 masks. The namespace firewall and the host's routes stay as they are, and the
 host needs no IP forwarding. `publishToLan` opens its ports in
 `networking.firewall`, and the kernel drops packets from clients outside
@@ -107,7 +108,33 @@ host needs no IP forwarding. `publishToLan` opens its ports in
 
 What a host application does for `connectToHost` is outside the module; see
 [Connections to the
-host](../reference/security-exceptions.md#connections-to-the-host).
+host](../reference/security-exceptions.md#connections-to-the-host-and-the-lan).
+
+## Forwarded port
+
+With `portForwarding.enable`, `vpn-confinement-port-forwarding@<name>.service`
+asks the provider's gateway for a port over NAT-PMP and renews it at half of its
+lifetime. It is a small Rust program in `packages/port-forwarding/` that runs in the
+namespace as its own dynamic user. Its only capability is `CAP_NET_ADMIN`, which
+applies to that namespace alone.
+
+The port is an element of a set in the namespace firewall, and the element
+expires with the lease. If the program or the provider stops, the port closes by
+itself. A new firewall policy starts with an empty set, so systemd reloads the unit
+with it, which adds the element again. The program refuses a port that the
+namespace uses for something else.
+
+Services read the port from an environment file. The program cannot restart them:
+it writes a file that a path unit watches, and systemd restarts the services. The
+files are removed with the namespace, so after a tunnel restart the services start
+once, with the new port.
+
+## Containers
+
+A container with `vpn.enable` joins the namespace by its path, with Podman's
+`--network=ns:`, and gets the namespace's `resolv.conf` as a mount. Podman's own
+unit is bound to the tunnel like a confined service. The monitor process of the
+container stays on the host and has no traffic of its own.
 
 ## Service attachment
 

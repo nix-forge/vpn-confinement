@@ -5,6 +5,7 @@
     "host-services",
     "incoming-ports",
     "run-a-command",
+    "containers",
     "secrets",
     "multiple-namespaces"
   ]

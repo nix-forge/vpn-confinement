@@ -52,6 +52,7 @@ updates:
       - "/packages/config-file"
       - "/packages/doctor"
       - "/packages/doctor/fuzz"
+      - "/packages/port-forwarding"
       - "/tests/tools"
     schedule:
       interval: weekly

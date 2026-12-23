@@ -19,6 +19,7 @@ _: {
         "services.vpnConfinement"
         "systemd.services.<name>.vpn"
         "systemd.sockets.<name>.vpn"
+        "virtualisation.oci-containers.containers.<name>.vpn"
       ];
 
       includeOption = optionName: builtins.any (prefix: lib.hasPrefix prefix optionName) optionPrefixes;

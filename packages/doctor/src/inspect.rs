@@ -134,6 +134,29 @@ fn key_hash(key: &str) -> String {
         .fold(String::new(), |hash, byte| hash + &format!("{byte:02x}"))
 }
 
+/// Splits a listing by nft into the text without the elements of one set of
+/// ports, and those ports.
+fn take_elements(listing: &str, set: &str) -> (String, Vec<u16>) {
+    let (mut inside, mut open) = (false, false);
+    let (mut rest, mut ports) = (String::new(), Vec::new());
+    for line in listing.split_inclusive('\n') {
+        let words = line.trim();
+        inside = (inside && words != "}") || words == format!("set {set} {{");
+        // Long lists continue on the next lines.
+        if inside && (open || words.starts_with("elements = {")) {
+            let list = words
+                .trim_start_matches("elements = {")
+                .trim_end_matches('}');
+            let port = |element: &str| element.split_whitespace().next()?.parse::<u16>().ok();
+            ports.extend(list.split(',').filter_map(port));
+            open = !words.ends_with('}');
+        } else {
+            rest.push_str(line);
+        }
+    }
+    (rest, ports)
+}
+
 /// A name from the system, quoted and escaped if it could act on a terminal.
 fn printable(name: &str) -> String {
     let quoted = format!("{name:?}");
@@ -179,7 +202,8 @@ impl<'a> Inspection<'a> {
         tunnel.extend(c.units.config_file.clone());
         tunnel.extend(c.units.endpoint_pinning.clone());
         let sockets = c.sockets.iter().map(|socket| format!("{socket}.socket"));
-        let members: Vec<_> = c.services.iter().cloned().chain(sockets).collect();
+        let services = c.services.iter().chain(&c.containers).cloned();
+        let members: Vec<_> = services.chain(sockets).collect();
         let start = [&["systemctl start".into(), wg_unit.clone()], &*members]
             .concat()
             .join(" ");
@@ -199,6 +223,7 @@ impl<'a> Inspection<'a> {
                 firewall: None,
                 host_forward_guard: None,
                 endpoint_pinning: None,
+                forwarded_port: None,
                 interfaces: None,
                 ipv6_disabled: None,
                 routes_ipv4: None,
@@ -224,7 +249,7 @@ impl<'a> Inspection<'a> {
             let state = inspection.units[name].active.clone();
             inspection.report.units.insert(name.clone(), state);
         }
-        for name in &c.services {
+        for name in c.services.iter().chain(&c.containers) {
             let unit = &inspection.units[name];
             let service = Service {
                 state: unit.active.clone(),
@@ -246,6 +271,7 @@ impl<'a> Inspection<'a> {
             self.routes();
             self.peers();
             self.endpoints();
+            self.port_forwarding();
         }
         self.host_tables();
         self.services();
@@ -318,6 +344,11 @@ impl<'a> Inspection<'a> {
             file,
             table,
         ];
+        // The forwarded port comes and goes; port_forwarding reports it.
+        let live = match &self.c.forwarded_ports_set {
+            Some(set) => take_elements(&live, set).0,
+            None => live,
+        };
         match (self.host.run)(&load) {
             None => TableState::Unknown,
             Some(expected) if expected == live => TableState::Match,
@@ -730,6 +761,52 @@ impl<'a> Inspection<'a> {
         self.problem("endpoint", Degraded, message, hint, Some(note));
     }
 
+    /// The port that the provider assigns, which is an element of a set.
+    fn port_forwarding(&mut self) {
+        let c = self.c;
+        let (Some(name), Some(set)) = (&c.units.port_forwarding, &c.forwarded_ports_set) else {
+            return;
+        };
+        let active = self.unit(name).active;
+        self.report.units.insert(name.clone(), active);
+        let (nft, table) = (&self.host.tools.nft, &c.tables.namespace.name);
+        let list = [&**nft, "--stateless", "list", "set", "inet", table, set];
+        let Some(text) = self.inside(&list) else {
+            // Not the same as an empty set, which is the provider's doing.
+            let hint = format!("ip netns exec {} {}", self.report.namespace, list.join(" "));
+            let message = "cannot read the forwarded port from the namespace firewall";
+            return self.problem("forwarding", Degraded, message, hint, None);
+        };
+        let ports = take_elements(&text, set).1;
+        self.report.forwarded_port = match &*ports {
+            [port] => Some(*port),
+            _ => None,
+        };
+        if ports.len() > 1 {
+            self.problem(
+                "forwarding",
+                Critical,
+                format!(
+                    "the firewall has {} forwarded ports, expected one",
+                    ports.len()
+                ),
+                format!("systemctl restart {name}"),
+                None,
+            );
+        } else if ports.is_empty() {
+            self.problem(
+                "forwarding",
+                Degraded,
+                "the provider forwards no port, so nobody can connect to the service",
+                format!("journalctl -b -u {name}"),
+                Some(
+                    "Check that your account, server and WireGuard file have port forwarding, \
+                     and that portForwarding.gateway is your provider's address.",
+                ),
+            );
+        }
+    }
+
     /// The tables outside the namespace: host link and endpoint pinning.
     fn host_tables(&mut self) {
         let c = self.c;
@@ -773,9 +850,10 @@ impl<'a> Inspection<'a> {
     fn services(&mut self) {
         let namespace = file_id(&self.path);
         let resolv_conf = file_id(Path::new(&self.c.resolv_conf));
-        for name in &self.c.services {
+        let (services, containers) = (&self.c.services, &self.c.containers);
+        for name in services.iter().chain(containers) {
             let unit = &self.units[name];
-            let (failed, pid) = (unit.active == "failed", unit.main_pid);
+            let (failed, mut pid) = (unit.active == "failed", unit.main_pid);
             if failed || unit.restarting() {
                 let what = if failed {
                     "failed"
@@ -800,6 +878,18 @@ impl<'a> Inspection<'a> {
                     None,
                 );
             }
+            if pid > 0 && containers.contains(name) {
+                pid = self.child(pid).unwrap_or(0);
+                if pid == 0 {
+                    self.problem(
+                        "service",
+                        Degraded,
+                        format!("{name} has no container process that can be checked"),
+                        format!("journalctl -b -u {name}"),
+                        None,
+                    );
+                }
+            }
             if pid == 0 {
                 continue;
             }
@@ -818,9 +908,11 @@ impl<'a> Inspection<'a> {
                     Critical,
                     format!("{name} runs outside the namespace"),
                     restart.clone(),
-                    Some(&format!(
-                        "Check that systemd.services.{name}.vpn.enable is true."
-                    )),
+                    Some(&if containers.contains(name) {
+                        "Check that the container has vpn.enable = true.".into()
+                    } else {
+                        format!("Check that systemd.services.{name}.vpn.enable is true.")
+                    }),
                 );
             }
             if !bound {
@@ -833,6 +925,13 @@ impl<'a> Inspection<'a> {
                 );
             }
         }
+    }
+
+    /// The first child of a process: a container's, under Podman's monitor.
+    fn child(&self, pid: u32) -> Option<u32> {
+        let tasks = self.host.proc.join(format!("{pid}/task/{pid}/children"));
+        let children = std::fs::read_to_string(tasks).ok()?;
+        children.split_whitespace().next()?.parse().ok()
     }
 
     fn sockets(&mut self) {

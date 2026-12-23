@@ -44,6 +44,12 @@ rec {
 
   isIp = value: isIpv4 value || isIpv6 value;
 
+  # Addresses that the Internet does not route (RFC 1918, RFC 4193).
+  isPrivate =
+    value:
+    (isIpv4 value && match "(10|192[.]168|172[.](1[6-9]|2[0-9]|3[01]))[.].*" value != null)
+    || (isIpv6 value && match "[Ff][CcDd][0-9A-Fa-f]{2}:.*" value != null);
+
   isCidr =
     value:
     let

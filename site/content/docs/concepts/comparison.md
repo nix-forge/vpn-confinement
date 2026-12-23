@@ -7,46 +7,29 @@ description: How this module differs from other ways to put a service behind a V
 
 | | Scope | Best for |
 | --- | --- | --- |
-| **This module** | Selected systemd services and commands | Strict isolation, checked when you build |
-| [Maroka-chan/VPN-Confinement](https://github.com/Maroka-chan/VPN-Confinement) | Selected systemd services and commands | Desktop apps, open-ended access to the LAN |
-| [gluetun](https://github.com/qdm12/gluetun) | Containers | Docker or Podman stacks, OpenVPN, many providers built in |
+| **This module** | Selected systemd services, Podman containers and programs | Strict isolation, checked when you build |
+| [gluetun](https://github.com/qdm12/gluetun) | Containers | Docker stacks, OpenVPN, many providers built in |
 | Host-wide VPN with a kill switch | The whole machine | Laptops and single-purpose machines |
-
-## Maroka-chan/VPN-Confinement
-
-The two projects have nearly the same name and are not related. Both put systemd
-services in a network namespace with a WireGuard tunnel, both block traffic when
-the tunnel is down, and both restrict plain DNS to the provider's resolver.
-Theirs is older and more widely used.
-
-This table describes its
-[December 2026 version](https://github.com/Maroka-chan/VPN-Confinement/tree/73836e4c0ea2d6bab55f985bf0b4d699b28fb8df):
-
-| | This module | Maroka-chan |
-| --- | --- | --- |
-| Tunnel settings | The provider's file, or Nix options checked when you build | The provider's file |
-| Reach a web UI | On `localhost`, or from chosen LAN addresses | From the host, or the LAN through port mappings |
-| Reach the host | Single loopback ports or sockets | Any address or subnet you allow |
-| Run a shell command | Yes, sandboxed, with `vpn-confinement-run` | Yes, with `vpntunnel` |
-| Run a desktop app | No | Yes, with `vpntunnel` |
-| Announce services over mDNS | No | Yes |
-| Endpoint host names | Yes, from a provider file | Yes, with retries |
-| Root services | Rejected without an exception | Allowed |
-| Service sandbox | Private `/run`, no capabilities, hidden processes | Hides the host's DNS services |
-| Destination allowlist inside the tunnel | Yes | No |
-| Encrypted traffic limited to the VPN server | Yes, by default | No |
-| Diagnostics | `vpn-confinement-doctor` | `systemctl` and `wg show` |
-
-Choose theirs for desktop apps, mDNS, or services that need to open connections
-to your whole LAN. Choose this one if you want the service cut off from host daemons as
-well as from the network, and mistakes caught when you build.
 
 ## gluetun
 
-gluetun is a VPN client in a container, and other containers share its network.
-It supports OpenVPN, knows many providers, and can request forwarded ports from
-some of them. If your services already run in containers, it is the better fit.
-This module is for services that NixOS runs directly.
+gluetun is a VPN client in a container, and other containers share its network. It
+supports OpenVPN and WireGuard, knows many providers, and can request forwarded
+ports from several of them, each in its own way. If your services run in Docker,
+or not on NixOS, it is the better fit.
+
+This module confines services that NixOS runs directly, and
+[Podman containers](../guides/containers.md) that NixOS declares. It works with any
+provider that gives you a WireGuard file, and requests forwarded ports over
+NAT-PMP.
+
+## Why no OpenVPN
+
+WireGuard runs in the kernel: the module creates the interface on the host, moves
+it into the namespace, and no program has to handle your traffic. OpenVPN is a
+program that would need a place in both networks and many privileges, with
+different rules for every guarantee here. Most providers offer WireGuard. If yours
+does not, use gluetun.
 
 ## Host-wide VPN
 
