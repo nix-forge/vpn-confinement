@@ -21,7 +21,8 @@ address, or to test what a service can reach.
   sudo vpn-confinement-run vpn curl -sS https://example.org/file > file
   ```
 
-- **It needs a running tunnel.** If the namespace stops, the command stops too.
+- **It follows the tunnel.** A stopped tunnel is started first. If the tunnel
+  stops or restarts, the command ends.
 
 - **It is not for desktop apps**, which need your display, sound and files. The
   [comparison](../concepts/comparison.md) names a project that runs them.

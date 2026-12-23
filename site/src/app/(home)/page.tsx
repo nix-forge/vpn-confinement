@@ -15,11 +15,11 @@ const config = `services.vpnConfinement.namespaces.vpn = {
 systemd.services.qbittorrent.vpn.enable = true;`;
 
 const doctor = `$ sudo vpn-confinement-doctor
-downloads: 1 problem
-  wg-downloads; balanced profile; service policy profile; DNS strict; IPv6 disable
+vpn: 1 problem
+  wg0; balanced profile; DNS strict; IPv6 disable
   published to localhost: host port 8080, namespace port 8080
-  problem: tunnel is down: wireguard-wg-downloads is inactive
-    fix: systemctl start wireguard-wg-downloads qbittorrent
+  problem: tunnel is down: wireguard-wg0 is inactive
+    fix: systemctl start wireguard-wg0 qbittorrent
   service qbittorrent: inactive, no process`;
 
 const situations = [

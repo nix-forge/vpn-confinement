@@ -6,8 +6,12 @@
 }:
 let
   cfg = config.services.vpnConfinement;
-  policies = import ./nftables.nix { inherit lib pkgs; };
-  vpnLib = import ./lib.nix { inherit lib; };
+  names = import ./names.nix { inherit lib; };
+  rulesets = import ./nftables.nix { inherit lib pkgs; };
+  sandbox = import ./sandbox.nix {
+    inherit lib pkgs;
+    systemd = config.systemd.package;
+  };
   audit = import ./service-audit.nix { inherit lib; };
   namespaces = lib.filterAttrs (_: ns: ns.enable) cfg.namespaces;
   members =
@@ -28,58 +32,73 @@ let
         iface = ns.wireguard.interface;
         wg = config.networking.wireguard.interfaces.${iface} or { };
         pinning = ns.wireguard.endpointPinning;
-        hostLink = ns.derived.hostLink;
+        inherit (ns.derived) hostLink;
+        inherit (ns.wireguard) configFile;
+        # Null in the manifest means that the namespace does not have it.
+        when = condition: value: if condition then value else null;
         services = members name config.systemd.services;
       in
       {
         interface = iface;
         # Kernel link kind; nixpkgs also supports amneziawg interfaces.
         interfaceKind = wg.type or "wireguard";
-        # Null when the host link is off.
-        hostLinkInterface = hostLink.nsInterface;
         inherit (ns) securityProfile servicePolicy;
         dns = ns.dns.mode;
         ipv6 = ns.ipv6.mode;
-        host = {
-          inherit (hostLink) hostAddressIPv4 nsAddressIPv4;
-          interface = hostLink.hostInterface;
-          # Host-namespace table that drops forwarded traffic on the host link.
-          forwardTable = if hostLink.enable then vpnLib.hostLinkTableName name else null;
+        units = {
+          netns = names.netnsUnit name;
+          wireguard = names.wireguardUnit ns;
+          configFile = when (configFile != null) (names.configFileUnit name);
+          endpointPinning = when pinning.enable (names.endpointPinningUnit name);
+          endpointResolver = when (configFile != null) (names.endpointResolverUnit name);
         };
-        publishedPorts = {
-          tcp = lib.unique ns.publishToHost.tcp;
-          udp = lib.unique ns.publishToHost.udp;
+        hostLink = when hostLink.enable {
+          inherit (hostLink)
+            hostInterface
+            nsInterface
+            hostAddressIPv4
+            nsAddressIPv4
+            ;
         };
-        # Host sockets that forward to the namespace.
-        forwards =
+        publishedPorts =
           let
-            forwards =
-              kind:
+            # Over the host link, at the port that the service listens on.
+            direct =
+              protocol:
+              map (port: {
+                to = "host";
+                inherit protocol port;
+                hostPort = null;
+                socket = null;
+              }) (lib.unique ns.publishToHost.${protocol});
+            # Through a socket unit on the host.
+            proxied =
+              to:
               map (entry: {
-                socket = "vpn-confinement-${kind}@${name}-${toString entry.hostPort}.socket";
-                to = kind;
-                inherit (entry) hostPort port;
+                inherit to;
+                protocol = "tcp";
+                inherit (entry) port hostPort;
+                socket = names.proxyUnit "publish-${to}" name entry.hostPort;
               });
           in
-          forwards "localhost" (lib.unique ns.publishToLocalhost.tcp)
-          ++ forwards "lan" (lib.unique ns.publishToLan.tcp);
+          direct "tcp"
+          ++ direct "udp"
+          ++ proxied "localhost" (lib.unique ns.publishToLocalhost.tcp)
+          ++ proxied "lan" (lib.unique ns.publishToLan.tcp);
         # The peers are then in the provider's file, not listed here.
-        inherit (ns.wireguard) configFile;
-        # The rulesets the module loads; the doctor compares live tables with them.
+        inherit configFile;
+        # Each table with the ruleset file the module loads into it; the doctor
+        # compares the live tables with them.
         tables = {
-          namespace = "${(policies.namespace name ns).file}";
-          endpoint = if pinning.enable then "${(policies.endpoint name ns wg).file}" else null;
-          hostLink = if hostLink.enable then "${(policies.hostLink name ns).file}" else null;
+          namespace = rulesets.namespace name ns;
+          endpointPinning = when pinning.enable (rulesets.endpointPinning name ns wg);
+          hostLink = when hostLink.enable (rulesets.hostLink name ns);
         };
-        endpointTable = vpnLib.endpointTableName name;
-        socketNamespace = ns.wireguard.socketNamespace;
+        # The namespace that sends the encrypted traffic; null is the host's.
+        socketNamespace = names.socketNamespace ns;
         # Paths only: the doctor checks owner and mode and never opens them.
         keyFiles = lib.remove null (
-          [
-            ns.wireguard.configFile
-            (wg.privateKeyFile or null)
-          ]
-          ++ map (peer: peer.presharedKeyFile or null) (wg.peers or [ ])
+          [ (wg.privateKeyFile or null) ] ++ map (peer: peer.presharedKeyFile or null) (wg.peers or [ ])
         );
         inherit (ns.wireguard) allowInsecureKeyMaterial;
         peers = map (peer: {
@@ -88,12 +107,12 @@ let
         }) (wg.peers or [ ]);
         services = lib.attrNames services;
         # Every confined service must see this file as /etc/resolv.conf.
-        resolvConf = vpnLib.resolvConf pkgs name ns;
+        resolvConf = sandbox.resolvConf name ns;
         sockets = lib.attrNames (members name config.systemd.sockets);
         # Other sockets that listen in the namespace, such as connectToHost.
         helperSockets = lib.attrNames (
           lib.filterAttrs (
-            _: unit: !unit.vpn.enable && unit.socketConfig.NetworkNamespacePath or null == "/run/netns/${name}"
+            _: unit: !unit.vpn.enable && unit.socketConfig.NetworkNamespacePath or null == names.netnsPath name
           ) config.systemd.sockets
         );
         # Acknowledged weaker paths; evaluation no longer warns about them.
@@ -110,7 +129,7 @@ let
             lib.mapAttrsToList (
               service: unit:
               map (option: "${service}: vpn.${option}") (
-                builtins.filter (option: unit.vpn.${option}) audit.exceptionFlags
+                builtins.filter (option: unit.vpn.${option}) (lib.attrNames audit.exceptionFlags)
               )
               ++ map (
                 path:

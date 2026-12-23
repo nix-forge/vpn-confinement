@@ -92,7 +92,7 @@ sudoedit /var/lib/vpn-confinement/vpn.conf
 ```console
 $ sudo vpn-confinement-doctor
 vpn: OK
-  wg0; balanced profile; service policy profile; DNS strict; IPv6 disable
+  wg0; balanced profile; DNS strict; IPv6 disable
   published to localhost: host port 8080, namespace port 8080
   service my-service: active, in namespace
   handshakes: 6 s ago

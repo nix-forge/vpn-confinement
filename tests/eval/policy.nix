@@ -83,6 +83,8 @@ let
           "m14"
         else if name == "m13" then
           "uplink"
+        else if name == "m12" then
+          "init"
         else
           null;
       ns = {
@@ -183,7 +185,7 @@ let
       lib.concatMap (
         text:
         let
-          found = builtins.split "table inet ([A-Za-z0-9_]+)" text;
+          found = builtins.split "table inet ([A-Za-z0-9_.-]+)" text;
         in
         lib.concatMap (part: if builtins.isList part then part else [ ]) found
       ) (textOf unit)
@@ -229,6 +231,10 @@ let
         or null != "/run/netns/m14"
       || !builtins.elem "vpn-confinement-netns@m14.service" config.systemd.services.wireguard-wg-m15.bindsTo
     ) "m15 does not pin and bind its WireGuard socket in namespace m14"
+    # nixpkgs calls the host's namespace "init"; no path has that name.
+    ++ lib.optional (
+      config.systemd.services."vpn-confinement-endpoint-pinning@m12".serviceConfig ? NetworkNamespacePath
+    ) "m12 does not pin its WireGuard socket in the host's namespace"
     # restrictBind allows exactly the declared ingress ports.
     ++ lib.concatMap (
       spec:

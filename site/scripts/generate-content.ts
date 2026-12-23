@@ -81,7 +81,7 @@ type Group = {
 const optionsFile = join(repoRoot, "site/options.json");
 if (!existsSync(optionsFile)) {
   throw new Error(
-    "Missing site/options.json. Run: bash scripts/generate-options-doc.sh x86_64-linux",
+    "Missing site/options.json. Run: bash site/scripts/generate-options.sh x86_64-linux",
   );
 }
 const options: Record<string, Option> = JSON.parse(

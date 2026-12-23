@@ -8,19 +8,31 @@
 }:
 let
   cfg = config.services.vpnConfinement;
-  vpnLib = import ./lib.nix { inherit lib; };
+  names = import ./names.nix { inherit lib; };
+  sandbox = import ./sandbox.nix {
+    inherit lib pkgs;
+    systemd = config.systemd.package;
+  };
   namespaces = lib.filterAttrs (_: ns: ns.enable) cfg.namespaces;
 
   properties =
     name: ns:
     let
-      netns = "vpn-confinement-netns@${name}.service";
+      units = [
+        "${names.netnsUnit name}.service"
+        "${names.wireguardUnit ns}.service"
+      ];
     in
-    vpnLib.serviceSandbox pkgs name ns
+    sandbox.mounts name ns
     // {
-      NetworkNamespacePath = "/run/netns/${name}";
-      BindsTo = netns;
-      After = netns;
+      NetworkNamespacePath = names.netnsPath name;
+      # Starts the tunnel if it is down, and ends the command with it.
+      BindsTo = units;
+      # systemd-run unescapes these values, and peer units have \x2b for "+" in
+      # their names.
+      After = map (lib.replaceStrings [ "\\" ] [ "\\\\" ]) (
+        lib.unique (units ++ names.tunnelReady config.systemd.targets ns)
+      );
       # A user of its own: the caller's could reach host processes and the
       # user manager, and root is not confined.
       DynamicUser = true;
@@ -30,14 +42,8 @@ let
       PrivatePIDs = true;
       PrivateDevices = true;
       RestrictNamespaces = true;
-      RestrictAddressFamilies = lib.concatStringsSep " " (
-        [
-          "AF_UNIX"
-          "AF_INET"
-        ]
-        ++ lib.optional (ns.ipv6.mode == "tunnel") "AF_INET6"
-      );
-      Environment = "LD_LIBRARY_PATH=${vpnLib.nssSystemd pkgs config.systemd.package}/lib";
+      RestrictAddressFamilies = sandbox.addressFamilies ns;
+      Environment = "LD_LIBRARY_PATH=${sandbox.libraryPath}";
       WorkingDirectory = "/";
     };
   arguments =
@@ -51,29 +57,27 @@ let
 
   command = pkgs.writeShellScriptBin "vpn-confinement-run" ''
     set -eu
-    usage() {
+    fail() {
+      echo "vpn-confinement-run: $2" >&2
+      exit "$1"
+    }
+    known=${lib.escapeShellArg (lib.concatStringsSep ", " (lib.attrNames namespaces))}
+    [ "$#" -ge 2 ] || {
       echo "usage: vpn-confinement-run NAMESPACE COMMAND [ARGUMENT]..." >&2
-      echo "namespaces:" ${lib.escapeShellArgs (lib.attrNames namespaces)} >&2
+      echo "namespaces: $known" >&2
       exit 2
     }
-    [ "$#" -ge 2 ] || usage
     case "$1" in
     ${lib.concatStrings (
       lib.mapAttrsToList (name: ns: ''
         ${lib.escapeShellArg name}) properties=(${lib.escapeShellArgs (arguments (properties name ns))}) ;;
       '') namespaces
     )}
-      *) usage ;;
+      *) fail 2 "unknown namespace $1; choose one of: $known" ;;
     esac
     shift
-    if [ "$(${lib.getExe' pkgs.coreutils "id"} -u)" != 0 ]; then
-      echo "vpn-confinement-run: must run as root, for example with sudo" >&2
-      exit 1
-    fi
-    program=$(type -P -- "$1") || {
-      echo "vpn-confinement-run: $1: command not found" >&2
-      exit 127
-    }
+    [ "$(${lib.getExe' pkgs.coreutils "id"} -u)" = 0 ] || fail 1 "must run as root, for example with sudo"
+    program=$(type -P -- "$1") || fail 127 "$1: command not found"
     program=$(${lib.getExe' pkgs.coreutils "realpath"} -s -- "$program")
     shift
     terminal=--pipe

@@ -11,7 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::host::{Host, KeyIssue, file_id, file_id_in_root, key_issue};
-use crate::manifest::Namespace;
+use crate::manifest::{Namespace, Table};
 use crate::report::{Interface, Problem, Report, Service, Severity, Socket, TableState, Verdict};
 use Severity::{Critical, Degraded};
 
@@ -150,7 +150,6 @@ struct Inspection<'a> {
     report: Report<'a>,
     units: BTreeMap<String, Unit>,
     path: PathBuf,
-    wg_unit: String,
     /// The units that carry the tunnel, then every confined service and socket.
     tunnel: Vec<String>,
     members: Vec<String>,
@@ -175,15 +174,10 @@ pub fn inspect<'a>(host: &'a Host<'a>, name: &'a str, c: &'a Namespace) -> Repor
 
 impl<'a> Inspection<'a> {
     fn new(host: &'a Host<'a>, name: &'a str, c: &'a Namespace) -> Self {
-        let netns_unit = format!("vpn-confinement-netns@{name}");
-        let wg_unit = format!("wireguard-{}", c.interface);
+        let (netns_unit, wg_unit) = (&c.units.netns, &c.units.wireguard);
         let mut tunnel = vec![netns_unit.clone(), wg_unit.clone()];
-        if c.config_file.is_some() {
-            tunnel.push(format!("vpn-confinement-config@{name}"));
-        }
-        if c.tables.endpoint.is_some() {
-            tunnel.push(format!("vpn-confinement-endpoint-pinning@{name}"));
-        }
+        tunnel.extend(c.units.config_file.clone());
+        tunnel.extend(c.units.endpoint_pinning.clone());
         let sockets = c.sockets.iter().map(|socket| format!("{socket}.socket"));
         let members: Vec<_> = c.services.iter().cloned().chain(sockets).collect();
         let start = [&["systemctl start".into(), wg_unit.clone()], &*members]
@@ -218,7 +212,6 @@ impl<'a> Inspection<'a> {
             path,
             rebuild: format!("systemctl restart {netns_unit} && {start}"),
             restart_wg: format!("systemctl restart {wg_unit} && {start}"),
-            wg_unit,
             tunnel,
             members,
             start,
@@ -252,11 +245,12 @@ impl<'a> Inspection<'a> {
         if self.interfaces() {
             self.routes();
             self.peers();
+            self.endpoints();
         }
         self.host_tables();
         self.services();
         self.sockets();
-        self.forwards();
+        self.host_sockets();
     }
 
     fn problem(
@@ -306,7 +300,8 @@ impl<'a> Inspection<'a> {
     /// namespace. Both listings come from the same nft and kernel, so equal
     /// text means equal rules, sets, hooks and policies. `--stateless` drops
     /// counters.
-    fn table_state(&self, netns: Option<&str>, ruleset: &str, table: &str) -> TableState {
+    fn table_state(&self, netns: Option<&str>, expected: &Table) -> TableState {
+        let Table { name: table, file } = expected;
         let tools = &self.host.tools;
         let list = [&tools.nft, "--stateless", "list", "table", "inet", table];
         let Some(live) = (self.host.run)(&self.enter(netns, &list)) else {
@@ -320,7 +315,7 @@ impl<'a> Inspection<'a> {
             "-c",
             script,
             &tools.nft,
-            ruleset,
+            file,
             table,
         ];
         match (self.host.run)(&load) {
@@ -331,11 +326,11 @@ impl<'a> Inspection<'a> {
     }
 
     /// The command that reloads one table.
-    fn reload(&self, netns: Option<&str>, ruleset: &str) -> String {
-        let nft = &self.host.tools.nft;
+    fn reload(&self, netns: Option<&str>, table: &Table) -> String {
+        let (nft, file) = (&self.host.tools.nft, &table.file);
         match netns {
-            Some(netns) => format!("ip netns exec {netns} {nft} -f {ruleset}"),
-            None => format!("{nft} -f {ruleset}"),
+            Some(netns) => format!("ip netns exec {netns} {nft} -f {file}"),
+            None => format!("{nft} -f {file}"),
         }
     }
 
@@ -401,27 +396,34 @@ impl<'a> Inspection<'a> {
     /// Returns whether a key file is missing.
     fn keys(&mut self, down: bool) -> bool {
         let mut missing = false;
-        let wg = self.wg_unit.clone();
-        for path in &self.c.key_files {
+        let (c, wg) = (self.c, &self.c.units.wireguard);
+        let keys = c.key_files.iter().map(|path| {
+            let install = "Install the key at";
+            (path, "WireGuard key file", install)
+        });
+        let provider = c.config_file.iter().map(|path| {
+            let install = "Save your provider's file at";
+            (path, "provider file", install)
+        });
+        for (path, what, install) in keys.chain(provider) {
             let secure = format!("chown root:root {path} && chmod 0600 {path}");
-            match key_issue(path, !self.c.allow_insecure_key_material) {
+            match key_issue(path, !c.allow_insecure_key_material) {
                 None => {}
                 Some(KeyIssue::Exposed) => self.problem(
                     "key",
                     Critical,
-                    format!("WireGuard key file {path} is not private to root"),
+                    format!("{what} {path} is not private to root"),
                     secure,
                     None,
                 ),
                 Some(KeyIssue::Missing) if down => {
                     missing = true;
-                    let note = format!(
-                        "Install the key at {path} (owner root, mode 0600), then start the tunnel."
-                    );
+                    let note =
+                        format!("{install} {path} (owner root, mode 0600), then start the tunnel.");
                     self.problem(
                         "key",
                         Degraded,
-                        format!("WireGuard key file {path} is missing, so {wg} cannot start"),
+                        format!("{what} {path} is missing, so {wg} cannot start"),
                         self.start.clone(),
                         Some(&note),
                     );
@@ -434,7 +436,7 @@ impl<'a> Inspection<'a> {
                         "key",
                         Degraded,
                         format!(
-                            "WireGuard key file {path} is missing; the running tunnel keeps \
+                            "{what} {path} is missing; the running tunnel keeps \
                              working but will not start again"
                         ),
                         secure,
@@ -452,7 +454,7 @@ impl<'a> Inspection<'a> {
         let cause = down
             .iter()
             .find(failed)
-            .or_else(|| down.iter().find(|name| **name == self.wg_unit))
+            .or_else(|| down.iter().find(|name| **name == self.c.units.wireguard))
             .unwrap_or(&down[0]);
         let state = &self.units[cause].active;
         let mut hint = self.start.clone();
@@ -465,8 +467,8 @@ impl<'a> Inspection<'a> {
     }
 
     fn firewall(&mut self) {
-        let (name, ruleset) = (self.report.namespace, &self.c.tables.namespace);
-        let state = self.table_state(Some(name), ruleset, "vpnc");
+        let (name, expected) = (self.report.namespace, &self.c.tables.namespace);
+        let state = self.table_state(Some(name), expected);
         self.report.firewall = Some(state);
         let message = match state {
             TableState::Match => return,
@@ -476,8 +478,8 @@ impl<'a> Inspection<'a> {
                     Degraded,
                     "cannot compare the namespace firewall with the configuration",
                     format!(
-                        "ip netns exec {name} {} list table inet vpnc",
-                        self.host.tools.nft
+                        "ip netns exec {name} {} list table inet {}",
+                        self.host.tools.nft, expected.name
                     ),
                     None,
                 );
@@ -487,7 +489,7 @@ impl<'a> Inspection<'a> {
                 "namespace firewall differs from the configuration: traffic may not be filtered"
             }
         };
-        let hint = self.reload(Some(name), ruleset);
+        let hint = self.reload(Some(name), expected);
         self.problem("firewall", Critical, message, hint, Some(REPLACES_TABLE));
     }
 
@@ -512,7 +514,8 @@ impl<'a> Inspection<'a> {
         self.report.interfaces = Some(interfaces.clone());
 
         let mut kinds = vec![("lo", None), (&*c.interface, Some(&*c.interface_kind))];
-        kinds.extend(c.host_link_interface.as_deref().map(|i| (i, Some("veth"))));
+        let host_link = c.host_link.as_ref();
+        kinds.extend(host_link.map(|link| (&*link.ns_interface, Some("veth"))));
         if !listed {
             self.problem(
                 "interfaces",
@@ -617,9 +620,11 @@ impl<'a> Inspection<'a> {
         self.report.routes_ipv4 = v4;
         self.report.routes_ipv6 = v6;
 
-        let note = format!(
-            "Check networking.wireguard.interfaces.{wg}.peers.*.allowedIPs. {RESTARTS_SERVICES}"
+        let source = self.c.config_file.as_ref().map_or_else(
+            || format!("networking.wireguard.interfaces.{wg}.peers.*.allowedIPs"),
+            |path| format!("AllowedIPs in {path}"),
         );
+        let note = format!("Check {source}. {RESTARTS_SERVICES}");
         if !listed {
             let hint = format!("ip -n {} route show table all", self.report.namespace);
             self.problem("routes", Degraded, "cannot inspect routes", hint, None);
@@ -672,15 +677,8 @@ impl<'a> Inspection<'a> {
                 format!("cannot read WireGuard interface {interface}"),
             ))
         } else if self.c.config_file.is_some() {
-            // The provider's file is not opened here: report only what cannot work.
-            let endpoints = self.inside(&[wg, "show", interface, "endpoints"]);
-            let unresolved = endpoints.is_some_and(|text| text.contains("(none)"));
-            unresolved.then(|| {
-                (
-                    "endpoint",
-                    "an endpoint host name is not resolved yet".into(),
-                )
-            })
+            // The provider's file is not opened, so there is nothing to compare.
+            None
         } else if installed.is_none() || installed != configured {
             Some((
                 "peers",
@@ -690,22 +688,8 @@ impl<'a> Inspection<'a> {
             None
         };
         if let Some((code, message)) = problem {
-            if code == "endpoint" {
-                let hint = format!(
-                    "journalctl -b -u vpn-confinement-endpoints@{}",
-                    self.report.namespace
-                );
-                self.problem(
-                    code,
-                    Degraded,
-                    message,
-                    hint,
-                    Some("It is retried every 30 s."),
-                );
-            } else {
-                let hint = self.restart_wg.clone();
-                self.problem(code, Degraded, message, hint, Some(RESTARTS_SERVICES));
-            }
+            let hint = self.restart_wg.clone();
+            self.problem(code, Degraded, message, hint, Some(RESTARTS_SERVICES));
         }
 
         let now = SystemTime::now()
@@ -724,29 +708,51 @@ impl<'a> Inspection<'a> {
             .collect();
     }
 
-    /// The tables outside the namespace: forward guard and endpoint pinning.
+    /// Endpoints in a provider's file that are host names. The resolver is
+    /// skipped, and so inactive, when there are none.
+    fn endpoints(&mut self) {
+        let Some(name) = &self.c.units.endpoint_resolver else {
+            return;
+        };
+        let unit = self.unit(name);
+        self.report.units.insert(name.clone(), unit.active.clone());
+        let (wg, interface) = (&self.host.tools.wg, &self.c.interface);
+        let endpoints = self.inside(&[wg, "show", interface, "endpoints"]);
+        let message = if unit.active == "failed" || unit.restarting() {
+            format!("{name} keeps failing, so endpoint host names are not kept up to date")
+        } else if endpoints.is_some_and(|text| text.contains("(none)")) {
+            "an endpoint host name is not resolved yet".into()
+        } else {
+            return;
+        };
+        let hint = format!("journalctl -b -u {name}");
+        let note = "It retries on its own.";
+        self.problem("endpoint", Degraded, message, hint, Some(note));
+    }
+
+    /// The tables outside the namespace: host link and endpoint pinning.
     fn host_tables(&mut self) {
         let c = self.c;
-        if let (Some(table), Some(ruleset)) = (&c.host.forward_table, &c.tables.host_link) {
-            let state = self.table_state(None, ruleset, table);
+        if let (Some(link), Some(expected)) = (&c.host_link, &c.tables.host_link) {
+            let state = self.table_state(None, expected);
             self.report.host_forward_guard = Some(state);
             if state != TableState::Match {
                 self.problem(
                     "hostlink",
                     Critical,
                     format!(
-                        "host forward-drop table {table} is {state}: \
+                        "host-link table {} is {state}: \
                          the host may forward traffic through {}",
-                        c.host.interface.as_deref().unwrap_or("the host link")
+                        expected.name, link.host_interface
                     ),
-                    self.reload(None, ruleset),
+                    self.reload(None, expected),
                     Some(REPLACES_TABLE),
                 );
             }
         }
-        if let Some(ruleset) = &c.tables.endpoint {
-            let outer = c.socket_namespace.as_deref().filter(|name| *name != "init");
-            let state = self.table_state(outer, ruleset, &c.endpoint_table);
+        if let Some(expected) = &c.tables.endpoint_pinning {
+            let netns = c.socket_namespace.as_deref();
+            let state = self.table_state(netns, expected);
             self.report.endpoint_pinning = Some(state);
             if state != TableState::Match {
                 self.problem(
@@ -755,9 +761,9 @@ impl<'a> Inspection<'a> {
                     format!(
                         "endpoint-pinning table {} is {state}: \
                          WireGuard is not pinned to the configured endpoints",
-                        c.endpoint_table
+                        expected.name
                     ),
-                    self.reload(outer, ruleset),
+                    self.reload(netns, expected),
                     Some(REPLACES_TABLE),
                 );
             }
@@ -880,10 +886,13 @@ impl<'a> Inspection<'a> {
     }
 
     /// The host sockets of `publishToLocalhost` and `publishToLan`.
-    fn forwards(&mut self) {
-        for forward in &self.c.forwards {
-            let socket = &forward.socket;
-            let state = self.unit(socket).active;
+    fn host_sockets(&mut self) {
+        for published in &self.c.published_ports {
+            let (Some(socket), Some(host_port)) = (&published.socket, published.host_port) else {
+                continue;
+            };
+            let socket = format!("{socket}.socket");
+            let state = self.unit(&socket).active;
             if state == "active" {
                 continue;
             }
@@ -891,10 +900,7 @@ impl<'a> Inspection<'a> {
             self.problem(
                 "publish",
                 Degraded,
-                format!(
-                    "host port {} is not published: {socket} is {state}",
-                    forward.host_port
-                ),
+                format!("host port {host_port} is not published: {socket} is {state}"),
                 format!("systemctl restart {socket} || journalctl -b -u {socket}"),
                 None,
             );

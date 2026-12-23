@@ -11,8 +11,6 @@
           enabledPackages
           ++ [ config.pre-commit.settings.package ]
           ++ (with pkgs; [
-            nh
-            just
             nixd
             bun
             bashInteractive

@@ -8,7 +8,7 @@
 //! only to loopback, the tunnel or established host-link replies. Simulated
 //! packets then check DNS, allow-list and IPv6 behavior by first match. The
 //! namespace unit must load the policy before the host link exists, and load
-//! the host forward guard.
+//! the host-link table.
 //!
 //! usage: check-policy MANIFEST
 
@@ -176,6 +176,8 @@ impl Rule {
                     text(&meta["key"]).to_owned()
                 } else if let Some(ct) = left.get("ct") {
                     format!("ct {}", text(&ct["key"]))
+                } else if left["fib"]["result"] == "type" {
+                    format!("fib {} type", left["fib"]["flags"])
                 } else if let Some(payload) = left.get("payload") {
                     format!("{} {}", text(&payload["protocol"]), text(&payload["field"]))
                 } else {
@@ -449,10 +451,19 @@ impl Policy {
         if !entry.publish_to_host.is_empty() {
             self.check_host_link(entry, &mut expect)?;
         }
-        if entry.egress == "allowList" {
-            let what = "tunnel traffic outside the allow list".into();
-            let packet = out("198.51.100.1".parse()?, "tcp", "80");
-            expect(Verdict::Drop, what, &self.output, &packet);
+        self.check_open_connections(entry, &mut expect)?;
+        // With someone else's address at either end, this would open a flow
+        // whose later packets pass on the tunnel.
+        for (source, target, fate) in [
+            ("local", "local", Verdict::Accept),
+            ("unicast", "local", Verdict::Drop),
+            ("local", "unicast", Verdict::Drop),
+        ] {
+            let packet = Packet::new("lo", "10.64.0.2".parse()?, "udp", "51413", false)
+                .with(r#"fib ["saddr"] type"#, source)
+                .with(r#"fib ["daddr"] type"#, target);
+            let what = format!("loopback from a {source} to a {target} address");
+            expect(fate, what, &self.output, &packet);
         }
         if entry.ipv6 == "disable" {
             for (rules, inbound) in [(&self.output, false), (&self.input, true)] {
@@ -464,8 +475,68 @@ impl Policy {
         Ok(errors)
     }
 
+    /// A policy change applies to connections that are already open: only
+    /// answers pass because of the connection, and only open ports answer.
+    fn check_open_connections(&self, entry: &Entry, expect: &mut Expect) -> Result<()> {
+        use Verdict::{Accept, Drop};
+        let peer: IpAddr = "198.51.100.1".parse()?;
+        let open = |packet: Packet, direction| {
+            packet
+                .with("ct state", "established")
+                .with("ct direction", direction)
+        };
+        let own = || Packet::new(&entry.interface, peer, "tcp", "80", false);
+        let fate = if entry.egress == "allowList" {
+            Drop
+        } else {
+            Accept
+        };
+        let what = |what: &str| format!("tunnel traffic {what}");
+        expect(fate, what("to a new peer"), &self.output, &own());
+        let packet = open(own(), "original");
+        expect(fate, what("to a known peer"), &self.output, &packet);
+        let packet = Packet::new(&entry.interface, peer, "tcp", "40000", true);
+        let packet = open(packet, "reply");
+        expect(
+            Accept,
+            what("that answers the service"),
+            &self.input,
+            &packet,
+        );
+        // ICMP errors, which carry path MTU.
+        for (rules, inbound) in [(&self.input, true), (&self.output, false)] {
+            for (state, fate) in [("related", Accept), ("invalid", Drop)] {
+                let packet = Packet::new(&entry.interface, peer, "icmp", "", inbound);
+                let packet = packet.with("ct state", state);
+                expect(
+                    fate,
+                    format!("{state} packet, inbound {inbound}"),
+                    rules,
+                    &packet,
+                );
+            }
+        }
+        let declared: BTreeMap<_, _> = entry.from_tunnel.used().collect();
+        for protocol in ["tcp", "udp"] {
+            for port in ["51413", "51414"] {
+                let listed = declared.get(protocol).is_some_and(|p| p.contains(port));
+                let fate = if listed { Accept } else { Drop };
+                let what = |what| format!("tunnel {what} {protocol} port {port}");
+                let connect = || Packet::new(&entry.interface, peer, protocol, port, true);
+                expect(fate, what("new connection to"), &self.input, &connect());
+                let packet = open(connect(), "original");
+                expect(fate, what("open connection to"), &self.input, &packet);
+                let packet = Packet::new(&entry.interface, peer, protocol, "40000", false)
+                    .with(&format!("{protocol} sport"), port);
+                let packet = open(packet, "reply");
+                expect(fate, what("answer from"), &self.output, &packet);
+            }
+        }
+        Ok(())
+    }
+
     /// Each published port opens for its own protocol only, and the namespace
-    /// only answers. A forged datagram from the host would make later UDP to
+    /// only answers. A forged packet from the host would make later traffic to
     /// any host port an answer, so its address is valid on the host link alone.
     fn check_host_link(&self, entry: &Entry, expect: &mut Expect) -> Result<()> {
         use Verdict::{Accept, Drop};
@@ -494,15 +565,15 @@ impl Policy {
                 expect(Drop, what("new flow to the host from"), &self.output, &own);
             }
         }
-        if published.contains_key("udp") {
+        for protocol in ["tcp", "udp"] {
             let port = entry.from_tunnel.udp.first().ok_or("no tunnel port")?;
             let port = port.to_string();
-            let sent = Packet::new("lo", "192.0.2.1".parse()?, "udp", "53", false);
+            let sent = Packet::new("lo", "192.0.2.1".parse()?, protocol, "53", false);
             let sent = sent.with("ip saddr", host);
             let what = |what: &str| format!("forged host source {what}");
             expect(Drop, what("sent on loopback"), &self.output, &sent);
             for (interface, port) in [("lo", "53"), (&*entry.interface, &*port)] {
-                let packet = Packet::new(interface, address, "udp", port, true);
+                let packet = Packet::new(interface, address, protocol, port, true);
                 expect(
                     Drop,
                     what(&format!("from {interface}")),
@@ -516,7 +587,7 @@ impl Policy {
 }
 
 /// The netns unit loads the policy before the veth exists and loads the host
-/// forward guard.
+/// link table.
 fn check_unit(
     entry: &Entry,
     policy: &str,
@@ -552,7 +623,7 @@ fn check_unit(
         guarded |= hooked && drops("iifname") && drops("oifname");
     }
     if !guarded {
-        errors.push(format!("no host forward guard drops {interface:?} traffic"));
+        errors.push(format!("no host-link table drops {interface:?} traffic"));
     }
     Ok(errors)
 }

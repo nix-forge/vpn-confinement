@@ -1,7 +1,7 @@
-# Values shared by the VM tests. The WireGuard keys are public test vectors:
+# Values shared by the tests. The WireGuard keys are public test vectors:
 # never use them outside these tests. Addresses come from documentation and
 # unique-local ranges.
-{
+rec {
   keys = {
     a = {
       private = "IIQQoAYx9OVGn+Fa4lKPUaCbrp7I4qWU+NKSwEJmVEg=";
@@ -28,4 +28,21 @@
   };
 
   wireguardPort = 51820;
+
+  # What the provider (vm/provider.nix) hands out for wireguard.configFile, IPv6
+  # and shell commands included.
+  providerFile = endpoint: ''
+    [Interface]
+    PrivateKey = ${keys.a.private}
+    Address = ${tunnel.a4}/32, ${tunnel.a6}/128
+    DNS = ${tunnel.server4}, ${tunnel.server6}, corp.test
+    MTU = 1380
+    PostUp = touch /run/post-up-ran
+
+    [Peer]
+    PublicKey = ${keys.server.public}
+    AllowedIPs = 0.0.0.0/0, ::/0
+    Endpoint = ${endpoint}:${toString wireguardPort}
+    PersistentKeepalive = 5
+  '';
 }

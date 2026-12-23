@@ -43,7 +43,7 @@ jobs:
           cache: 'false'
           cache-scope: docs-build
       - name: Generate options reference
-        run: bash scripts/generate-options-doc.sh x86_64-linux
+        run: bash site/scripts/generate-options.sh x86_64-linux
       - name: Build docs site
         run: bun run --cwd site build
         env:

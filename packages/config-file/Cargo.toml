@@ -1,8 +1,8 @@
 [package]
-name = "vpn-confinement-tunnel"
+name = "vpn-confinement-config-file"
 version = "0.1.0"
 edition = "2024"
-description = "Set up a VPN confinement tunnel from a provider's WireGuard file"
+description = "Set up a VPN confinement tunnel from the provider's WireGuard file"
 license = "MIT"
 repository = "https://github.com/nix-forge/vpn-confinement"
 publish = false

@@ -22,8 +22,8 @@ or the LAN. To allow that, see [Reach host services](./host-services.md).
 services.vpnConfinement.namespaces.vpn.publishToLocalhost.tcp = [ 8080 ];
 ```
 
-It does not matter which address the service listens on. If the port is taken on
-the host, pick another one there:
+The service must listen on `127.0.0.1` or on every address (`0.0.0.0`), which most
+do. If the port is taken on the host, pick another one there:
 
 ```nix
 services.vpnConfinement.namespaces.vpn.publishToLocalhost.tcp = [
@@ -48,7 +48,7 @@ connect, so the port stays closed to the Internet even if the host has a public
 address. To allow fewer clients, list them:
 
 ```nix
-services.vpnConfinement.namespaces.vpn.publishToLan.sources = [ "192.168.1.0/24" ];
+services.vpnConfinement.namespaces.vpn.publishToLan.allowedCidrs = [ "192.168.1.0/24" ];
 ```
 
 > **Keep the login on.** Connections reach the service from `127.0.0.1`, both

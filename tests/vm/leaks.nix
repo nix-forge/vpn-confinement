@@ -5,7 +5,7 @@
 # reach the clearnet, the ISP resolver and IPv6 the whole time.
 { lib, ... }:
 let
-  common = import ./common.nix;
+  common = import ../common.nix;
   inherit (common) keys tunnel;
   port = common.wireguardPort;
   # Host-control traffic goes to these extra ISP addresses only, so the
@@ -392,6 +392,12 @@ in
           client.succeed("ip netns exec a dig +short +time=2 +tries=1 @${tunnel.server4} root-tunnel.test | grep -qx ${tunnel.server4}")
           # A root process in the namespace cannot reach another resolver either.
           client.fail("ip netns exec a dig +time=1 +tries=1 @${isp4} root-direct.test")
+
+      with subtest("vpn-confinement-run sends a command's traffic through the tunnel"):
+          # The final check would find it on the uplink.
+          client.succeed("vpn-confinement-run a curl -sf --max-time 3 http://${isp4}:8080 | grep -q canary")
+          client.succeed("vpn-confinement-run a getent ahostsv4 run.test | grep -q ${tunnel.server4}")
+          client.succeed("vpn-confinement-run a ping -c 1 -W 3 ${tunnel.server4}")
 
       with subtest("IPv6 is offered on the uplink but stays off in namespace a"):
           client.wait_until_succeeds("ip -6 route show default | grep -q 'via fe80'")

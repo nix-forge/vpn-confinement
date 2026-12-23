@@ -19,6 +19,9 @@ rustPlatform.buildRustPackage {
   # Crates are pinned by the lock file alone, so an update changes one file.
   cargoLock.lockFile = ./Cargo.lock;
 
+  # Every host that enables this builds it. flake/dev/checks.nix runs the tests.
+  doCheck = false;
+
   strictDeps = true;
   __structuredAttrs = true;
 

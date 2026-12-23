@@ -1,8 +1,9 @@
 //! Keeps endpoints that are host names resolved.
 //!
-//! Names are resolved in the host's namespace, which sends the encrypted
-//! traffic, so an address family that the host cannot use is not chosen. The
-//! pinning table admits an address before WireGuard uses it.
+//! Names are resolved in the host's namespace. The answer can hold an address
+//! that the sending namespace cannot reach, such as an IPv6 one; it gets no
+//! handshake, and the first one is tried again. The pinning table admits an address
+//! before WireGuard uses it.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -12,7 +13,7 @@ use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{error, fs};
 
-use crate::render::{Endpoints, pins};
+use crate::render::{Endpoints, endpoint_elements};
 use crate::settings::Settings;
 
 type Result<T> = std::result::Result<T, Box<dyn error::Error>>;
@@ -38,6 +39,12 @@ impl Traffic {
         now.saturating_sub(self.handshake) > SESSION
             && self.sent > before.sent
             && self.received == before.received
+    }
+
+    /// Whether the address chosen at `since` never worked. WireGuard does not
+    /// count what it could not send, so `unanswered` would not notice.
+    fn unused(self, since: u64, now: u64) -> bool {
+        self.handshake < since && now.saturating_sub(since) > SESSION
     }
 }
 
@@ -92,9 +99,10 @@ fn replace(path: &std::path::Path, contents: &str) -> io::Result<()> {
 /// Fails if a command that changes the tunnel fails; systemd then restarts
 /// the unit.
 pub fn serve(settings: &Settings) -> Result<()> {
-    let path = settings.directory.join("endpoints.json");
-    let endpoints: Endpoints = serde_json::from_str(&fs::read_to_string(path)?)?;
+    let endpoints = fs::read_to_string(&settings.outputs.endpoints)?;
+    let endpoints: Endpoints = serde_json::from_str(&endpoints)?;
     let mut current: BTreeMap<&str, SocketAddr> = BTreeMap::new();
+    let mut looked_up: BTreeMap<&str, u64> = BTreeMap::new();
     let mut before = traffic(settings)?;
     let mut retry = Duration::from_secs(1);
     loop {
@@ -105,7 +113,11 @@ pub fn serve(settings: &Settings) -> Result<()> {
             let key = &*peer.public_key;
             let chosen = current.get(key).copied();
             let get = |peers: &BTreeMap<_, _>| peers.get(key).copied().unwrap_or_default();
-            if chosen.is_some() && !get(&after).unanswered(get(&before), now) {
+            let unused = looked_up
+                .get(key)
+                .is_some_and(|since| get(&after).unused(*since, now));
+            let unanswered = get(&after).unanswered(get(&before), now);
+            if chosen.is_some() && !unused && !unanswered {
                 continue;
             }
             let addresses: Vec<_> = match (&*peer.host, peer.port).to_socket_addrs() {
@@ -116,15 +128,19 @@ pub fn serve(settings: &Settings) -> Result<()> {
                     continue;
                 }
             };
-            let Some(address) = next(&addresses, chosen).filter(|a| Some(*a) != chosen) else {
+            looked_up.insert(key, now);
+            // An idle tunnel is also unused. It starts again from the first
+            // address: the list has those that the host cannot reach last.
+            let tried = chosen.filter(|_| unanswered);
+            let Some(address) = next(&addresses, tried).filter(|a| Some(*a) != chosen) else {
                 continue;
             };
             current.insert(key, address);
-            if !settings.pin.is_empty() {
+            if !settings.load_pinning.is_empty() {
                 let allowed: Vec<_> = current.values().chain(&endpoints.fixed).copied().collect();
-                let rules = pins(&settings.pin_table, &allowed);
-                replace(&settings.directory.join("endpoints.nft"), &rules)?;
-                run(&settings.pin, &[])?;
+                let rules = endpoint_elements(&settings.pinning_table, &allowed);
+                replace(&settings.outputs.endpoint_elements, &rules)?;
+                run(&settings.load_pinning, &[])?;
             }
             let endpoint = address.to_string();
             let set = [
@@ -175,6 +191,18 @@ mod tests {
             !seen(old, 6, 20).unanswered(seen(old, 5, 10), now),
             "answered"
         );
+    }
+
+    #[test]
+    fn an_address_without_a_handshake_is_given_up() {
+        let peer = |handshake| Traffic {
+            handshake,
+            ..Traffic::default()
+        };
+        let (since, late) = (10_000, 10_000 + SESSION + 1);
+        assert!(peer(since - 1).unused(since, late));
+        assert!(!peer(since - 1).unused(since, since + SESSION), "too early");
+        assert!(!peer(since + 5).unused(since, late), "it worked");
     }
 
     #[test]

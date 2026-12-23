@@ -155,33 +155,30 @@ impl fmt::Display for Report<'_> {
         }
 
         let c = self.configured;
-        write!(
-            f,
-            "\n  {}; {} profile; service policy {}; DNS {}; IPv6 {}",
-            c.interface, c.security_profile, c.service_policy, c.dns, c.ipv6
-        )?;
-        if let (Some(ns), Some(host)) = (&c.host.ns_address, &c.host.host_address) {
-            let named = |name: &'static str, ports: &'_ [u16]| -> Vec<String> {
-                ports.iter().map(|port| format!("{name} {port}")).collect()
-            };
-            let published = &c.published_ports;
-            let ports = [named("TCP", &published.tcp), named("UDP", &published.udp)].concat();
-            let ports = if ports.is_empty() {
-                "none".into()
-            } else {
-                ports.join(", ")
-            };
-            write!(
-                f,
-                "\n  host link: namespace {ns}, host {host}; published {ports}"
-            )?;
+        write!(f, "\n  {}; {} profile; ", c.interface, c.security_profile)?;
+        if c.service_policy == "enforced" {
+            write!(f, "service policy enforced; ")?;
         }
-        for forward in &c.forwards {
-            write!(
-                f,
-                "\n  published to {}: host port {}, namespace port {}",
-                forward.to, forward.host_port, forward.port
-            )?;
+        write!(f, "DNS {}; IPv6 {}", c.dns, c.ipv6)?;
+        if let Some(link) = &c.host_link {
+            let (ns, host) = (&link.ns_address, &link.host_address);
+            write!(f, "\n  host link: namespace {ns}, host {host}")?;
+        }
+        let direct = c.published_ports.iter().filter(|p| p.host_port.is_none());
+        let ports: Vec<_> = direct
+            .map(|p| format!("{} {}", p.protocol.to_uppercase(), p.port))
+            .collect();
+        if !ports.is_empty() {
+            write!(f, "\n  published to host: {}", ports.join(", "))?;
+        }
+        for published in &c.published_ports {
+            if let Some(host_port) = published.host_port {
+                write!(
+                    f,
+                    "\n  published to {}: host port {host_port}, namespace port {}",
+                    published.to, published.port
+                )?;
+            }
         }
         for problem in &self.problems {
             let label = match problem.severity {

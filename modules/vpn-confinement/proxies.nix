@@ -2,13 +2,21 @@
 # systemd-socket-proxyd: a socket listens on one side, and its service
 # connects to 127.0.0.1 on the other. No packet is routed between the two, so
 # the host needs no IP forwarding and the namespace firewall no exception.
-{ lib, config, ... }:
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
 let
   cfg = config.services.vpnConfinement;
-  vpnLib = import ./lib.nix { inherit lib; };
+  names = import ./names.nix { inherit lib; };
+  sandbox = import ./sandbox.nix {
+    inherit lib pkgs;
+    systemd = config.systemd.package;
+  };
   namespaces = lib.filterAttrs (_: ns: ns.enable) cfg.namespaces;
   ipv6 = config.networking.enableIPv6;
-  path = name: "/run/netns/${name}";
 
   perNamespace = f: lib.concatLists (lib.mapAttrsToList f namespaces);
   proxies =
@@ -17,11 +25,11 @@ let
       name: ns:
       map (port: {
         inherit name ns port;
-        unit = "vpn-confinement-host@${name}-${toString port}";
+        unit = names.proxyUnit "connect-host" name port;
         description = "host TCP port ${toString port} for VPN confinement namespace ${name}";
         socket = {
           ListenStream = "127.0.0.1:${toString port}";
-          NetworkNamespacePath = path name;
+          NetworkNamespacePath = names.netnsPath name;
         };
         service = { };
       }) (lib.unique ns.connectToHost.tcp)
@@ -31,19 +39,19 @@ let
       name: ns:
       let
         publish =
-          kind: socket: entry:
+          to: socket: entry:
           let
             hostPort = toString entry.hostPort;
           in
           {
             inherit name ns;
             inherit (entry) port;
-            unit = "vpn-confinement-${kind}@${name}-${hostPort}";
-            description = "TCP port ${toString entry.port} of VPN confinement namespace ${name} on ${kind} port ${hostPort}";
+            unit = names.proxyUnit "publish-${to}" name entry.hostPort;
+            description = "TCP port ${toString entry.port} of VPN confinement namespace ${name} on ${to} port ${hostPort}";
             socket = socket hostPort // {
               BindIPv6Only = "ipv6-only";
             };
-            service.NetworkNamespacePath = path name;
+            service.NetworkNamespacePath = names.netnsPath name;
           };
       in
       map (publish "localhost" (port: {
@@ -52,7 +60,7 @@ let
       ++ map (publish "lan" (port: {
         ListenStream = [ "0.0.0.0:${port}" ] ++ lib.optional ipv6 "[::]:${port}";
         # Checked for every packet, before the proxy sees a connection.
-        IPAddressAllow = [ "localhost" ] ++ ns.publishToLan.sources;
+        IPAddressAllow = [ "localhost" ] ++ ns.publishToLan.allowedCidrs;
         IPAddressDeny = "any";
       })) (lib.unique ns.publishToLan.tcp)
     );
@@ -63,16 +71,16 @@ let
     description = "Listen for ${proxy.description}";
     # Lives and dies with the namespace, and listens before the tunnel and so
     # before confined services.
-    after = [ "vpn-confinement-netns@${proxy.name}.service" ];
-    bindsTo = [ "vpn-confinement-netns@${proxy.name}.service" ];
+    after = [ "${names.netnsUnit proxy.name}.service" ];
+    bindsTo = [ "${names.netnsUnit proxy.name}.service" ];
     # Started with the tunnel, and by the target when a rebuild adds a port
     # to a running one.
     wantedBy = [
-      "wireguard-${proxy.ns.wireguard.interface}.service"
+      "${names.wireguardUnit proxy.ns}.service"
       "multi-user.target"
     ];
     before = [
-      "wireguard-${proxy.ns.wireguard.interface}.service"
+      "${names.wireguardUnit proxy.ns}.service"
       "shutdown.target"
     ];
     conflicts = [ "shutdown.target" ];
@@ -89,11 +97,11 @@ let
     # proxy has its own user, and the confined services' private /run and
     # host IPC masks.
     serviceConfig =
-      vpnLib.ipcSandbox false
+      sandbox.ipcMasks false
       // {
         ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd 127.0.0.1:${toString proxy.port}";
         DynamicUser = true;
-        User = "vpnc-host-${builtins.substring 0 12 (builtins.hashString "sha256" proxy.unit)}";
+        User = names.proxyUser proxy.unit;
         CapabilityBoundingSet = "";
         PrivateDevices = true;
         PrivateIPC = true;

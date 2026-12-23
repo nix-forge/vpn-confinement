@@ -7,7 +7,7 @@
   ...
 }:
 let
-  common = import ./vm/common.nix;
+  common = import ../common.nix;
   server = common.tunnel.server4;
 in
 {
@@ -25,8 +25,8 @@ in
     name = "vpn-confinement-benchmark";
     nodes.machine = {
       imports = [
-        ../modules
-        ./vm/loopback-peer.nix
+        ../../modules
+        ./loopback-peer.nix
       ];
       services.vpnConfinement.namespaces.vpnapps = {
         wireguard.interface = "wg0";

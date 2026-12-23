@@ -13,7 +13,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Cidr, Config, Error, Host};
-use crate::settings::Settings;
+use crate::settings::{Outputs, Settings};
 
 /// A peer whose endpoint is a host name.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -23,7 +23,7 @@ pub struct Named {
     pub port: u16,
 }
 
-/// What the endpoint service needs to keep host names resolved.
+/// What the endpoint resolver needs to keep host names resolved.
 #[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Endpoints {
     /// Endpoints that the file gives as addresses.
@@ -31,17 +31,13 @@ pub struct Endpoints {
     pub named: Vec<Named>,
 }
 
-/// The files, by content.
+/// The contents of the files that `Outputs` names.
 #[derive(Debug)]
 pub struct Files {
     pub resolv_conf: String,
-    /// Elements of the namespace firewall's resolver sets.
-    pub dns: String,
-    /// Elements of the endpoint-pinning sets.
-    pub pins: String,
-    /// For `wg setconf`; holds the keys.
+    pub dns_elements: String,
+    pub endpoint_elements: String,
     pub wireguard: String,
-    /// For `ip -batch`.
     pub interface: String,
     pub endpoints: Endpoints,
     /// Notes for the journal.
@@ -65,7 +61,7 @@ fn elements(table: &str, set: &str, v4: &[String], v6: &[String]) -> String {
 
 /// The pinning elements that allow WireGuard to reach these endpoints.
 #[must_use]
-pub fn pins(table: &str, endpoints: &[SocketAddr]) -> String {
+pub fn endpoint_elements(table: &str, endpoints: &[SocketAddr]) -> String {
     let (v4, v6): (Vec<&SocketAddr>, _) = endpoints.iter().partition(|e| e.is_ipv4());
     let shown = |list: Vec<&SocketAddr>| -> Vec<String> {
         let mut list: Vec<_> = list
@@ -82,11 +78,11 @@ pub fn pins(table: &str, endpoints: &[SocketAddr]) -> String {
 /// The namespace's `resolv.conf`, and the firewall elements that allow it.
 /// Resolvers in the Nix configuration replace those in the file.
 fn resolvers(config: &Config, settings: &Settings) -> Result<(String, String), Error> {
-    let from_file = settings.dns.is_empty();
+    let from_file = settings.dns_servers.is_empty();
     let servers = if from_file {
         &config.dns
     } else {
-        &settings.dns
+        &settings.dns_servers
     };
     let (v4, v6): (Vec<IpAddr>, _) = servers
         .iter()
@@ -96,10 +92,10 @@ fn resolvers(config: &Config, settings: &Settings) -> Result<(String, String), E
         let message = "the file has no usable DNS server; set dns.servers";
         return Err(Error::new(message.into()));
     }
-    let search = if from_file && settings.search.is_empty() {
+    let search = if from_file && settings.dns_search.is_empty() {
         &config.search
     } else {
-        &settings.search
+        &settings.dns_search
     };
     let mut text = String::new();
     for server in servers.iter().filter(|a| v4.contains(a) || v6.contains(a)) {
@@ -110,7 +106,10 @@ fn resolvers(config: &Config, settings: &Settings) -> Result<(String, String), E
     }
     text.push_str("options edns0\n");
     let shown = |list: Vec<IpAddr>| list.iter().map(ToString::to_string).collect::<Vec<_>>();
-    Ok((text, elements("vpnc", "dns", &shown(v4), &shown(v6))))
+    Ok((
+        text,
+        elements(&settings.namespace_table, "dns", &shown(v4), &shown(v6)),
+    ))
 }
 
 impl Files {
@@ -134,7 +133,7 @@ impl Files {
             notes.push("IPv6 addresses left out: ipv6.mode is \"disable\"".into());
         }
 
-        let (resolv_conf, dns) = resolvers(config, settings)?;
+        let (resolv_conf, dns_elements) = resolvers(config, settings)?;
         let name = &settings.interface;
         let mut wireguard = format!(
             "[Interface]\nPrivateKey = {}\nFwMark = {}\n",
@@ -192,8 +191,8 @@ impl Files {
 
         Ok(Self {
             resolv_conf,
-            dns,
-            pins: pins(&settings.pin_table, &endpoints.fixed),
+            dns_elements,
+            endpoint_elements: endpoint_elements(&settings.pinning_table, &endpoints.fixed),
             wireguard,
             interface,
             endpoints,
@@ -203,22 +202,18 @@ impl Files {
 
     /// # Errors
     /// Fails if a file cannot be written.
-    pub fn write(&self, directory: &Path) -> io::Result<()> {
-        let endpoints = serde_json::to_string(&self.endpoints)?;
-        for (name, mode, contents) in [
-            ("resolv.conf", 0o644, &self.resolv_conf),
-            ("dns.nft", 0o644, &self.dns),
-            ("endpoints.nft", 0o644, &self.pins),
-            ("wireguard.conf", 0o600, &self.wireguard),
-            ("interface.batch", 0o600, &self.interface),
-        ] {
-            create(&directory.join(name), mode, contents)?;
-        }
-        // The endpoint service starts only if this file exists.
+    pub fn write(&self, outputs: &Outputs) -> io::Result<()> {
+        create(&outputs.resolv_conf, 0o644, &self.resolv_conf)?;
+        create(&outputs.dns_elements, 0o644, &self.dns_elements)?;
+        create(&outputs.endpoint_elements, 0o644, &self.endpoint_elements)?;
+        create(&outputs.wireguard, 0o600, &self.wireguard)?;
+        create(&outputs.interface, 0o600, &self.interface)?;
+        // The endpoint resolver starts only if this file exists.
         if self.endpoints.named.is_empty() {
             return Ok(());
         }
-        create(&directory.join("endpoints.json"), 0o600, &endpoints)
+        let endpoints = serde_json::to_string(&self.endpoints)?;
+        create(&outputs.endpoints, 0o600, &endpoints)
     }
 }
 
@@ -241,11 +236,12 @@ mod tests {
             interface: "wg0".into(),
             fw_mark: 7,
             ipv6,
-            dns: dns.iter().map(|a| a.parse().unwrap()).collect(),
-            search: Vec::new(),
-            pin_table: "pins".into(),
-            directory: "/nonexistent".into(),
-            pin: Vec::new(),
+            dns_servers: dns.iter().map(|a| a.parse().unwrap()).collect(),
+            dns_search: Vec::new(),
+            namespace_table: "vpnc".into(),
+            pinning_table: "pins".into(),
+            outputs: Outputs::default(),
+            load_pinning: Vec::new(),
             wg: vec!["wg".into()],
         }
     }
@@ -262,9 +258,12 @@ mod tests {
     #[test]
     fn without_ipv6_nothing_uses_it() {
         let files = render("192.0.2.1:51820", &settings(false, &[])).unwrap();
-        assert_eq!(files.dns, "add element inet vpnc dns_ipv4 { 10.2.0.1 }\n");
         assert_eq!(
-            files.pins,
+            files.dns_elements,
+            "add element inet vpnc dns_ipv4 { 10.2.0.1 }\n"
+        );
+        assert_eq!(
+            files.endpoint_elements,
             "add element inet pins endpoints_ipv4 { 192.0.2.1 . 51820 }\n"
         );
         assert_eq!(
@@ -288,20 +287,20 @@ mod tests {
     #[test]
     fn with_ipv6_both_families_are_set_up() {
         let files = render("[2001:db8::1]:51820", &settings(true, &[])).unwrap();
-        assert!(files.dns.contains("dns_ipv6 { fd00::1 }"));
+        assert!(files.dns_elements.contains("dns_ipv6 { fd00::1 }"));
         assert!(
             files
-                .pins
+                .endpoint_elements
                 .contains("endpoints_ipv6 { 2001:db8::1 . 51820 }")
         );
         assert!(files.interface.contains("route replace ::/0 dev wg0"));
     }
 
     #[test]
-    fn a_host_name_is_left_to_the_endpoint_service() {
+    fn a_host_name_is_left_to_the_endpoint_resolver() {
         let files = render("vpn.example:51820", &settings(false, &[])).unwrap();
         assert_eq!(
-            files.pins, "",
+            files.endpoint_elements, "",
             "nothing is allowed out before the name resolves"
         );
         assert!(!files.wireguard.contains("Endpoint"));
@@ -312,6 +311,9 @@ mod tests {
     fn resolvers_in_nix_replace_those_in_the_file() {
         let files = render("192.0.2.1:1", &settings(false, &["10.9.9.9"])).unwrap();
         assert_eq!(files.resolv_conf, "nameserver 10.9.9.9\noptions edns0\n");
-        assert_eq!(files.dns, "add element inet vpnc dns_ipv4 { 10.9.9.9 }\n");
+        assert_eq!(
+            files.dns_elements,
+            "add element inet vpnc dns_ipv4 { 10.9.9.9 }\n"
+        );
     }
 }

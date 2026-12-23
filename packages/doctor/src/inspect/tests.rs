@@ -11,14 +11,14 @@ use serde_json::json;
 
 use super::*;
 use crate::host;
-use crate::manifest::{Forward, Tools};
+use crate::manifest::{PublishedPort, Tools};
 use crate::report::to_json;
 
 const PEER: &str = "peer-public-key=";
 const TABLE: &str = "table inet vpnc {\n\tchain output {\n\t\ttype filter hook output priority filter; policy drop;\n\t}\n}";
 const GUARD: &str =
-    "table inet vpnc_host_link_test {\n\tchain forward {\n\t\tiifname \"vh-test\" drop\n\t}\n}";
-const PIN: &str = "table inet vpnc_pin_test {\n\tchain output {\n\t}\n}";
+    "table inet host-link-test {\n\tchain forward {\n\t\tiifname \"vh-test\" drop\n\t}\n}";
+const PIN: &str = "table inet pinning-test {\n\tchain output {\n\t}\n}";
 
 /// A directory that is removed when the test ends.
 struct TempDir(PathBuf);
@@ -84,31 +84,42 @@ impl Fake {
         let config = serde_json::from_value(json!({
             "allowInsecureKeyMaterial": false,
             "configFile": null,
-            "forwards": [],
             "dns": "strict",
-            "endpointTable": "vpnc_pin_test",
             "exceptions": [],
             "helperSockets": [],
-            "host": {
-                "forwardTable": "vpnc_host_link_test",
+            "hostLink": {
                 "hostAddressIPv4": "169.254.1.1",
-                "interface": "vh-test",
+                "hostInterface": "vh-test",
                 "nsAddressIPv4": "169.254.1.2",
+                "nsInterface": "vn-test",
             },
-            "hostLinkInterface": "vn-test",
             "interface": "wg0",
             "interfaceKind": "wireguard",
             "ipv6": "disable",
             "keyFiles": [key],
             "peers": [{ "allowedIPs": ["0.0.0.0/0"], "keyHash": key_hash(PEER) }],
-            "publishedPorts": { "tcp": [8080], "udp": [53] },
+            "publishedPorts": [
+                { "to": "host", "protocol": "tcp", "port": 8080, "hostPort": null, "socket": null },
+                { "to": "host", "protocol": "udp", "port": 53, "hostPort": null, "socket": null },
+            ],
             "resolvConf": resolv_conf,
             "securityProfile": "balanced",
             "servicePolicy": "enforced",
             "services": [],
             "socketNamespace": null,
             "sockets": [],
-            "tables": { "endpoint": null, "hostLink": "/host.nft", "namespace": "/ns.nft" },
+            "tables": {
+                "endpointPinning": null,
+                "hostLink": { "name": "host-link-test", "file": "/host.nft" },
+                "namespace": { "name": "vpnc", "file": "/ns.nft" },
+            },
+            "units": {
+                "configFile": null,
+                "endpointPinning": null,
+                "endpointResolver": null,
+                "netns": "netns@test",
+                "wireguard": "wireguard-wg0",
+            },
         }))
         .unwrap();
         let mut fake = Self {
@@ -123,8 +134,8 @@ impl Fake {
             ("/ns.nft", TABLE.into()),
             ("/host.nft", GUARD.into()),
             ("/pin.nft", PIN.into()),
-            ("inet vpnc_host_link_test", GUARD.into()),
-            ("inet vpnc_pin_test", PIN.into()),
+            ("inet host-link-test", GUARD.into()),
+            ("inet pinning-test", PIN.into()),
             ("inet vpnc", TABLE.into()),
             ("@systemctl@ show", "ActiveState=active".into()),
             ("-6 -j route", "[]".to_owned()),
@@ -304,7 +315,8 @@ fn healthy_namespace_has_ok_verdict_and_readable_text() {
             report.to_string(),
             "test: OK\n  \
              wg0; balanced profile; service policy enforced; DNS strict; IPv6 disable\n  \
-             host link: namespace 169.254.1.2, host 169.254.1.1; published TCP 8080, UDP 53\n  \
+             host link: namespace 169.254.1.2, host 169.254.1.1\n  \
+             published to host: TCP 8080, UDP 53\n  \
              exception: app: vpn.allowRoot\n  \
              exception: connectToHost.tcp 8989: reaches the host\n  \
              service app: active, in namespace\n  \
@@ -344,7 +356,7 @@ fn stopped_tunnel_is_one_problem_that_starts_everything() {
     fake.config.sockets = vec!["web".into()];
     fs::remove_file(fake.path("netns/test")).unwrap();
     fake.answer("show wireguard-wg0", "ActiveState=failed");
-    fake.answer("show vpn-confinement-netns", "ActiveState=inactive");
+    fake.answer("show netns", "ActiveState=inactive");
     fake.answer("show web.socket", "ActiveState=inactive");
     let (code, _, message, hint) = fake.problem();
     assert_eq!(code, "tunnel");
@@ -386,7 +398,7 @@ fn namespace_removed_outside_systemd_never_restarts_only_a_service() {
     assert_eq!(code, "namespace");
     assert_eq!(
         hint,
-        "systemctl restart vpn-confinement-netns@test && systemctl start wireguard-wg0 app"
+        "systemctl restart netns@test && systemctl start wireguard-wg0 app"
     );
     assert_eq!(fake.notes(), [Some(RESTARTS_ALL.into())]);
 }
@@ -396,14 +408,11 @@ fn changing_units_suppress_every_other_check() {
     let mut fake = Fake::new();
     fake.service("job", "ActiveState=activating\nType=oneshot");
     assert_eq!(fake.problems(), []);
-    fake.answer("show vpn-confinement-netns", "ActiveState=activating");
+    fake.answer("show netns", "ActiveState=activating");
     fs::remove_file(fake.path("wg.key")).unwrap();
     let (code, _, message, _) = fake.problem();
     assert_eq!(code, "changing");
-    assert_eq!(
-        message,
-        "units are changing state: vpn-confinement-netns@test"
-    );
+    assert_eq!(message, "units are changing state: netns@test");
     assert_eq!(fake.commands.borrow().len(), 3);
 }
 
@@ -507,12 +516,16 @@ fn missing_wireguard_interface_suppresses_route_and_peer_checks() {
 #[test]
 fn host_forward_guard_and_pinning_tables_are_compared() {
     let mut fake = Fake::new();
-    fake.config.tables.endpoint = Some("/pin.nft".into());
+    fake.config.tables.endpoint_pinning = Some(Table {
+        name: "pinning-test".into(),
+        file: "/pin.nft".into(),
+    });
+    fake.config.units.endpoint_pinning = Some("pinning@test".into());
     fake.config.socket_namespace = Some("outer".into());
     assert_eq!(fake.problems(), []);
-    assert!(fake.ran("@ip@ netns exec outer @nft@ --stateless list table inet vpnc_pin_test"));
-    fake.replace("inet vpnc_host_link_test", None);
-    fake.replace("inet vpnc_pin_test", &*format!("{PIN} "));
+    assert!(fake.ran("@ip@ netns exec outer @nft@ --stateless list table inet pinning-test"));
+    fake.replace("inet host-link-test", None);
+    fake.replace("inet pinning-test", &*format!("{PIN} "));
     let problems = fake.problems();
     let summary: Vec<_> = problems.iter().map(|p| (p.0, p.1, &*p.3)).collect();
     assert_eq!(
@@ -578,49 +591,91 @@ fn wireguard_state_must_match_configuration() {
 #[test]
 fn a_provider_file_needs_only_resolved_endpoints() {
     let mut fake = Fake::new();
-    fake.config.config_file = Some("/run/secrets/vpn.conf".into());
+    let file = fake.config.key_files.remove(0);
+    fake.config.config_file = Some(file.clone());
+    fake.config.units.config_file = Some("config-file@test".into());
+    fake.config.units.endpoint_resolver = Some("resolver@test".into());
     fake.config.peers.clear();
+    // The resolver is skipped when the file has only addresses.
+    fake.answer("show resolver@test.service", "ActiveState=inactive");
     fake.answer("show wg0 endpoints", &*format!("{PEER}\t192.0.2.1:51820"));
     assert_eq!(fake.problems(), []);
 
     fake.answer("show wg0 endpoints", &*format!("{PEER}\t(none)"));
     let (code, severity, _, hint) = fake.problem();
     assert_eq!((code, severity), ("endpoint", Degraded));
-    assert_eq!(hint, "journalctl -b -u vpn-confinement-endpoints@test");
+    assert_eq!(hint, "journalctl -b -u resolver@test");
 
-    // An unreadable file stops the config unit, which everything needs.
-    fake.answer(
-        "show vpn-confinement-config@test.service",
-        "ActiveState=failed",
-    );
+    // A stale address still works for now, so only the unit tells.
+    fake.answer("show wg0 endpoints", &*format!("{PEER}\t192.0.2.1:51820"));
+    let restarting = "ActiveState=activating\nSubState=auto-restart";
+    fake.answer("show resolver@test.service", restarting);
+    let (code, _, message, _) = fake.problem();
+    assert_eq!(code, "endpoint");
+    assert!(message.starts_with("resolver@test keeps failing"));
+
+    // A mistake in the file stops its unit, which everything needs.
+    fake.answer("show config-file@test.service", "ActiveState=failed");
     let (code, _, message, _) = fake.problem();
     assert_eq!(code, "tunnel");
-    assert_eq!(
-        message,
-        "tunnel is down: vpn-confinement-config@test is failed"
+    assert_eq!(message, "tunnel is down: config-file@test is failed");
+
+    fs::remove_file(&file).unwrap();
+    let (code, _, message, _) = fake.problem();
+    assert_eq!(code, "key");
+    assert!(message.starts_with(&format!("provider file {file} is missing")));
+    let note = fake.notes().remove(0).unwrap();
+    assert!(note.starts_with("Save your provider's file at"), "{note}");
+}
+
+#[test]
+fn a_missing_route_points_to_the_provider_file() {
+    let mut fake = Fake::new();
+    let file = fake.config.key_files.remove(0);
+    fake.config.config_file = Some(file.clone());
+    fake.replace("-j route", "[]");
+    let note = fake.notes().remove(0).unwrap();
+    assert!(
+        note.starts_with(&format!("Check AllowedIPs in {file}.")),
+        "{note}"
     );
+}
+
+#[test]
+fn a_field_that_the_module_stops_writing_is_an_error() {
+    let complete = serde_json::to_value(Fake::new().config).unwrap();
+    assert!(serde_json::from_value::<Namespace>(complete.clone()).is_ok());
+    for field in complete.as_object().unwrap().keys() {
+        let mut partial = complete.clone();
+        partial.as_object_mut().unwrap().remove(field);
+        assert!(
+            serde_json::from_value::<Namespace>(partial).is_err(),
+            "{field}"
+        );
+    }
 }
 
 #[test]
 fn a_host_port_that_is_not_published_is_reported() {
     let mut fake = Fake::new();
-    let socket = "vpn-confinement-lan@test-8081.socket";
-    fake.config.forwards = vec![Forward {
-        socket: socket.into(),
+    let socket = "publish-lan@test-8081";
+    fake.config.published_ports.push(PublishedPort {
         to: "lan".into(),
-        host_port: 8081,
+        protocol: "tcp".into(),
         port: 80,
-    }];
+        host_port: Some(8081),
+        socket: Some(socket.into()),
+    });
     assert_eq!(fake.problems(), []);
     let text = fake.inspect(|report| report.to_string());
     assert!(text.contains("published to lan: host port 8081, namespace port 80"));
 
-    fake.answer(&format!("show {socket}"), "ActiveState=failed");
+    fake.answer(&format!("show {socket}.socket"), "ActiveState=failed");
     let (code, severity, message, _) = fake.problem();
     assert_eq!((code, severity), ("publish", Degraded));
     assert_eq!(
         message,
-        format!("host port 8081 is not published: {socket} is failed")
+        format!("host port 8081 is not published: {socket}.socket is failed")
     );
 }
 
@@ -634,7 +689,7 @@ fn activation_socket_outside_namespace_is_reported() {
         ["packaged.socket listens outside the namespace"]
     );
     // connectToHost listeners are wanted by the WireGuard unit and must be active.
-    let host = "vpn-confinement-host@test-8989";
+    let host = "connect-host@test-8989";
     fake.config.helper_sockets = vec![host.into()];
     let properties = format!(
         "ActiveState=inactive\nWantedBy=wireguard-wg0.service\nNetworkNamespacePath={}",

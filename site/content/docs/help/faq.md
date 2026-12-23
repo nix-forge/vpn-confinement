@@ -51,7 +51,9 @@ Use [`publishToLan`](../guides/web-ui.md#on-your-lan).
 ## Do changes interrupt running downloads?
 
 Changing ports or the egress policy does not: the new rules are loaded while the
-service runs. Changing the tunnel itself restarts it.
+service runs. Changing the tunnel itself restarts it. Two port changes also
+restart: the first or last `publishToHost` port restarts the tunnel and its
+services, and any port change restarts services with `vpn.restrictBind`.
 
 ## Does it slow down my connection?
 

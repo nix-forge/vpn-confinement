@@ -2,7 +2,8 @@
 { lib, pkgs }:
 let
   inherit (lib) concatStringsSep optional optionals;
-  vpnLib = import ./lib.nix { inherit lib; };
+  addresses = import ./addresses.nix { inherit lib; };
+  names = import ./names.nix { inherit lib; };
 
   set = values: "{ ${lib.concatMapStringsSep ", " toString (lib.unique values)} }";
   lines = values: concatStringsSep "\n    " (lib.remove "" values);
@@ -20,8 +21,8 @@ let
   # then use sets, and the file includes the elements that config-file.nix
   # wrote. Loading stays one transaction, and fails if they are missing.
   runtimeFile =
-    name: ns: file:
-    if ns.wireguard.configFile == null then null else "${vpnLib.configDirectory name}/${file}";
+    name: ns: output:
+    if ns.wireguard.configFile == null then null else (names.configFileOutputs name).${output};
   emptySets =
     prefix: type:
     lines [
@@ -44,33 +45,26 @@ let
       out = ''oifname "${wg}"'';
       ipv6 = ns.ipv6.mode == "tunnel";
       link = ns.derived.hostLink;
-      # One rule per protocol with published ports.
-      perPublished =
-        rule:
-        optionals link.enable (
-          lib.concatMap
-            (
-              protocol:
-              let
-                ports = ns.publishToHost.${protocol};
-              in
-              optional (ports != [ ]) (rule protocol (set ports))
-            )
-            [
-              "tcp"
-              "udp"
-            ]
-        );
-      # The first datagram of a UDP flow decides who opened it. One forged with
-      # the host's address (CAP_NET_RAW over loopback, or a tunnel peer) would
-      # turn traffic to any host port into a reply, so that address is valid
-      # only as a source on the host link.
-      forgedHost =
-        match:
-        optional (
-          link.enable && ns.publishToHost.udp != [ ]
-        ) "${match}ip saddr ${link.hostAddressIPv4} drop";
-      dns = vpnLib.splitFamilies ns.dns.servers;
+      # One rule per protocol that has ports.
+      perProtocol =
+        ports: rule:
+        lib.concatMap
+          (protocol: optional (ports.${protocol} != [ ]) (rule protocol (set ports.${protocol})))
+          [
+            "tcp"
+            "udp"
+          ];
+      published = rule: optionals link.enable (perProtocol ns.publishToHost rule);
+      # A packet of an open connection gets a free pass only in the direction of
+      # the answers. The side that opened it is checked against the rules every
+      # time, so a new policy also applies to open connections.
+      answers = "ct direction reply ct state established";
+      # The first packet of a flow decides who opened it. One forged with the
+      # host's address (CAP_NET_RAW over loopback, or a tunnel peer) would turn
+      # traffic to any host port into an answer, so that address is valid only
+      # as a source on the host link.
+      forgedHost = match: optional link.enable "${match}ip saddr ${link.hostAddressIPv4} drop";
+      dns = addresses.splitFamilies ns.dns.servers;
       fromFile = ns.wireguard.configFile != null;
       resolvers =
         family: servers:
@@ -85,7 +79,7 @@ let
       strictDns = ns.dns.mode == "strict";
       allowList = ns.egress.mode == "allowList";
       inherit (ns.egress) allowedCidrs allowedTcpPorts allowedUdpPorts;
-      cidrs = vpnLib.splitFamilies allowedCidrs;
+      cidrs = addresses.splitFamilies allowedCidrs;
       # One rule per destination family, or one unrestricted rule without CIDRs.
       toAllowed =
         match:
@@ -118,17 +112,17 @@ let
               "ct state invalid drop"
             ]
             ++ ipv6Drop
-            ++ [ ''iifname "${wg}" ct state established,related accept'' ]
-            ++ perPublished (
+            ++ [
+              ''iifname "${wg}" ct state related accept''
+              ''iifname "${wg}" ${answers} accept''
+            ]
+            ++ published (
               protocol: ports:
               ''iifname "${link.nsInterface}" ip saddr ${link.hostAddressIPv4} ${protocol} dport ${ports} accept''
             )
-            ++ optional (
-              ns.ingress.fromTunnel.tcp != [ ]
-            ) ''iifname "${wg}" tcp dport ${set ns.ingress.fromTunnel.tcp} accept''
-            ++ optional (
-              ns.ingress.fromTunnel.udp != [ ]
-            ) ''iifname "${wg}" udp dport ${set ns.ingress.fromTunnel.udp} accept''
+            ++ perProtocol ns.ingress.fromTunnel (
+              protocol: ports: ''iifname "${wg}" ${protocol} dport ${ports} accept''
+            )
           )}
         }
 
@@ -141,16 +135,23 @@ let
           ${lines (
             forgedHost ""
             ++ [
-              ''oifname "lo" accept''
+              # Both ends must be here. A packet on loopback from or to another
+              # address would open a flow with it that the rules below forbid.
+              ''oifname "lo" fib saddr type local fib daddr type { local, broadcast, multicast } accept''
               "ct state invalid drop"
             ]
             ++ ipv6Drop
-            ++ [ "${out} ct state established,related accept" ]
-            # Answers only: a flow the namespace opens is never a reply.
-            ++ perPublished (
+            # Only open ports answer. A flow that the namespace opens is never
+            # an answer.
+            ++ published (
               protocol: ports:
-              ''oifname "${link.nsInterface}" ip daddr ${link.hostAddressIPv4} ${protocol} sport ${ports} ct direction reply ct state established accept''
+              ''oifname "${link.nsInterface}" ip daddr ${link.hostAddressIPv4} ${protocol} sport ${ports} ${answers} accept''
             )
+            ++ [ "${out} ct state related accept" ]
+            ++ perProtocol ns.ingress.fromTunnel (
+              protocol: ports: "${out} ${protocol} sport ${ports} ${answers} accept"
+            )
+            ++ [ "${out} ct direction reply drop" ]
             # The configured resolvers stay reachable in every mode.
             ++ optional (
               resolvers4 != null
@@ -179,7 +180,7 @@ let
     let
       mark = toString ns.wireguard.endpointPinning.fwMark;
       endpoints = lib.remove null (
-        map (peer: lib.mapNullable vpnLib.parseEndpoint (peer.endpoint or null)) (wgConfig.peers or [ ])
+        map (peer: lib.mapNullable addresses.parseEndpoint (peer.endpoint or null)) (wgConfig.peers or [ ])
       );
     in
     ''
@@ -204,20 +205,22 @@ let
         }
     '';
 
-  # The table name and a store file that replaces that table.
+  # A table's name, and a store file that replaces that table.
   policy = name: kind: tableName: body: include: {
-    table = tableName;
-    file = pkgs.writeText "vpn-confinement-${name}-${kind}.nft" (table tableName body include);
+    name = tableName;
+    file = "${pkgs.writeText "vpn-confinement-${name}-${kind}.nft" (table tableName body include)}";
   };
 in
 {
   namespace =
-    name: ns: policy name "namespace" "vpnc" (namespaceRules ns) (runtimeFile name ns "dns.nft");
-  endpoint =
-    name: ns: wgConfig:
-    policy name "endpoint" (vpnLib.endpointTableName name) (endpointRules ns wgConfig) (
-      runtimeFile name ns "endpoints.nft"
+    name: ns:
+    policy name "namespace" names.namespaceTable (namespaceRules ns) (
+      runtimeFile name ns "dnsElements"
     );
-  hostLink =
-    name: ns: policy name "host-link" (vpnLib.hostLinkTableName name) (hostLinkRules ns) null;
+  endpointPinning =
+    name: ns: wgConfig:
+    policy name "endpoint-pinning" (names.endpointPinningTable name) (endpointRules ns wgConfig) (
+      runtimeFile name ns "endpointElements"
+    );
+  hostLink = name: ns: policy name "host-link" (names.hostLinkTable name) (hostLinkRules ns) null;
 }

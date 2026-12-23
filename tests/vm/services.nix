@@ -3,7 +3,7 @@
 # The WireGuard server runs on the same VM (loopback-peer.nix).
 { lib, ... }:
 let
-  common = import ./common.nix;
+  common = import ../common.nix;
   inherit (common) tunnel;
   peer = key: _interface: {
     privateKeyFile = "/etc/wg-test/${key}.key";
@@ -117,13 +117,13 @@ in
         # Provider files and RPC credentials for the examples.
         example-secrets = {
           before = [
-            "vpn-confinement-config@downloads.service"
-            "vpn-confinement-config@torrents.service"
+            "vpn-confinement-config-file@downloads.service"
+            "vpn-confinement-config-file@torrents.service"
             "transmission.service"
           ];
           requiredBy = [
-            "vpn-confinement-config@downloads.service"
-            "vpn-confinement-config@torrents.service"
+            "vpn-confinement-config-file@downloads.service"
+            "vpn-confinement-config-file@torrents.service"
             "transmission.service"
           ];
           serviceConfig = {
@@ -266,17 +266,35 @@ in
           machine.succeed("nc -w 3 ${apps.nsAddressIPv4} 18080 | grep -q namespace-listener")
           assert attached("echo", "apps")
 
+      with subtest("vpn-confinement-run confines one command like a service"):
+          run = "vpn-confinement-run apps"
+          machine.succeed(f"{run} grep -q 'CapEff:.0000000000000000' /proc/self/status")
+          assert machine.succeed(f"{run} id -u").strip() != "0"
+          machine.fail(f"{run} test -e /run/dbus/system_bus_socket")
+          # Exit status, arguments and standard input arrive unchanged.
+          assert machine.execute(f"{run} sh -c 'exit 7'")[0] == 7
+          assert machine.succeed(f"printf in | {run} sh -c 'cat; printf \"%s|\" \"$@\"' - 'a b' '$HOME' '%n'") == "ina b|$HOME|%n|"
+          status, output = machine.execute("vpn-confinement-run other true 2>&1")
+          assert status == 2 and "choose one of: apps, downloads, rooty, torrents" in output, output
+          # Starts a stopped tunnel, and waits for its routes.
+          machine.succeed("systemctl stop wireguard-wg-apps vpn-confinement-endpoint-pinning@apps vpn-confinement-netns@apps")
+          machine.succeed(f"{run} grep -q wg-apps /proc/net/route")
+          machine.succeed("systemctl is-active wireguard-wg-apps.service")
+          # The services stopped with the tunnel, socat with an error status.
+          machine.succeed("systemctl reset-failed echo; systemctl start probe probe-baseline echo.socket")
+          machine.wait_until_succeeds("vpn-confinement-doctor apps", timeout=60)
+
       with subtest("the doctor reports health and detects tampering"):
           healthy = doctor("apps")
           assert not healthy["problems"] and healthy["firewall"] == "match", healthy
           assert healthy["services"]["probe"]["processAttached"], healthy
           machine.succeed("ip netns exec apps nft insert rule inet vpnc output accept")
-          machine.fail("vpn-confinement-doctor apps")
+          assert [p["code"] for p in doctor("apps")["problems"]] == ["firewall"]
           machine.succeed("systemctl restart wireguard-wg-apps.service")
           # Healthy again once every wanted service in the namespace is back.
           machine.wait_until_succeeds("vpn-confinement-doctor apps", timeout=60)
           machine.succeed("ip netns exec apps wg set wg-apps peer ${common.keys.server.public} remove")
-          machine.fail("vpn-confinement-doctor apps")
+          assert "peers" in [p["code"] for p in doctor("apps")["problems"]]
           machine.succeed("systemctl restart wireguard-wg-apps.service")
 
       with subtest("the Transmission example serves its RPC on localhost"):

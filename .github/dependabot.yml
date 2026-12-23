@@ -49,9 +49,9 @@ updates:
           - "*"
   - package-ecosystem: cargo
     directories:
+      - "/packages/config-file"
       - "/packages/doctor"
       - "/packages/doctor/fuzz"
-      - "/packages/tunnel"
       - "/tests/tools"
     schedule:
       interval: weekly

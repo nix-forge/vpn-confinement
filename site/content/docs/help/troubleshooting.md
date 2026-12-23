@@ -22,17 +22,17 @@ journalctl -b -u vpn-confinement-netns@vpn -u wireguard-wg0
 
 ### The tunnel fails to start
 
-`wireguard-wg0` failed and the confined services are stopped. The provider's file
+The tunnel and the confined services are stopped. The provider's file
 or the key file is missing, unreadable or has a mistake in it. For a provider
 file, the log names the line:
 
 ```bash
-journalctl -b -u vpn-confinement-config@vpn
+journalctl -b -u vpn-confinement-config-file@vpn
 ```
 
 Correct the file as in the
-[quick start](../quick-start.mdx#save-the-providers-file), then restart
-`wireguard-wg0`.
+[quick start](../quick-start.mdx#save-the-providers-file). Then run the doctor's
+`fix:` command, which starts the tunnel and the services.
 
 ### The service runs but has no connection
 
@@ -49,11 +49,13 @@ With Nix options, copy the `DNS` line from the provider's file into
 `dns.servers`. With a provider file, remove `dns.servers`, which replaces that
 line.
 
-### The doctor reports a missing pinning or forward table
+### The doctor reports a missing pinning or host-link table
 
 A host firewall reload with `networking.nftables.flushRuleset` removed it. The
-tunnel still works, but its outer traffic is no longer limited to the VPN
-server. Set `flushRuleset = false`, then run the doctor's fix, which reloads
+tunnel still works, but its encrypted traffic is no longer limited to the VPN
+server. Without the host-link table, containers and other
+machines may reach the `publishToHost` ports through the host.
+Set `flushRuleset = false`, then run the doctor's fix, which reloads
 only that table.
 
 ## Web UI and host access
@@ -68,8 +70,8 @@ make the application listen on that address or `0.0.0.0`.
 ### The LAN cannot open the web UI
 
 Add the port to [`publishToLan.tcp`](../guides/web-ui.md#on-your-lan). If it is
-there, the client's address is not in `publishToLan.sources`, which holds the
-private address ranges by default.
+there, the client's address is not in `publishToLan.allowedCidrs`, which holds
+the private address ranges by default.
 
 ### The web UI rejects every host name or client
 
@@ -86,7 +88,7 @@ Port 53 is published for TCP only, and most forwarders try UDP first. List it in
 
 ### The service cannot reach a host service
 
-This is intended too. Add the port to
+This is intended. Add the port to
 [`connectToHost.tcp`](../guides/host-services.md).
 
 ### A file or socket under /run is missing

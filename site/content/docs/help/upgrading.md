@@ -24,26 +24,59 @@ New, and nothing to change for existing configurations:
 Changed behavior:
 
 - A new port or egress policy is loaded into the running namespace. Before, it
-  restarted the tunnel and every service in it. Open connections that the new
-  policy forbids still stop.
+  restarted the tunnel and every service in it. On open connections that the
+  new policy forbids, the service can no longer send. The first or last `publishToHost` port still
+  restarts the tunnel, because it adds or removes the host link.
+
 - Tunnels with an IP address as endpoint no longer wait for
   `network-online.target`. Confined services start sooner at boot, possibly
   before the network is up. A service that gives up when it has no connection
   needs `Restart = "on-failure"`.
-- The doctor prints published ports as `published TCP 8080, UDP 53`, and in JSON
-  as `publishedPorts.tcp` and `publishedPorts.udp`.
+
+- The unit and socket of a `connectToHost` port are now named
+  `vpn-confinement-connect-host@<name>-<port>` instead of
+  `vpn-confinement-host@<name>-<port>`. Adjust units that are ordered against
+  the old name.
+
+- The module's nftables tables on the host are now named
+  `vpn-confinement-endpoint-pinning-<name>` and `vpn-confinement-host-link-<name>`
+  instead of `vpnc_endpoint_pin_<hash>` and `vpnc_host_link_<hash>`. Adjust
+  scripts that list them.
+
+- The doctor prints the ports of `publishToHost` on their own line,
+  `published to host: TCP 8080, UDP 53`, and the service policy only when it is
+  `enforced`. The problem `host forward-drop table … is missing` is now
+  `host-link table … is missing`. Scripts should match its code, `hostlink`, in
+  the JSON, which is the same as before.
+
+- The doctor's JSON changed. In `configured`:
+  - `publishedPorts` was a list of TCP port numbers. Now each port is an object
+    with `to`, `protocol`, `port`, `hostPort` and `socket`.
+  - `hostLink` replaces `host` and `hostLinkInterface`, and is null without a host
+    link. `host.interface` is now `hostLink.hostInterface`, and
+    `hostLinkInterface` is `hostLink.nsInterface`.
+  - Each entry of `tables` was the path of a ruleset. Now it is an object with
+    `name` and `file`. `tables.endpoint` is now `tables.endpointPinning`. The
+    names were in `endpointTable` and `host.forwardTable`.
+  - `socketNamespace` is null for the host's namespace, also when the option is
+    `"init"`.
+  - `units`, with the name of each unit, and `configFile` are new.
+
+  Outside `configured`, `units` can list two more units, and problems can have the
+  new codes `publish` and `endpoint`.
+
 - The first build compiles one more small Rust program if you use
   `wireguard.configFile`.
 
 ## Doctor in Rust (after commit `1409fc4`)
 
 - `vpn-confinement-doctor` is now a Rust program instead of a Python script. Its
-  arguments, checks, text and JSON are the same, and the module no longer
-  installs Python. Your system compiles it, so the first build, and each one
+  arguments are the same, the changes to its text and JSON are listed above, and
+  the module no longer installs Python. Your system compiles it, so the first build, and each one
   after a nixpkgs update, takes about half a minute more and may download the
   Rust compiler.
 - The flake package `options-doc-markdown` is replaced by `options-doc-json`.
-  `doctor` and `doctor-fuzz` are new.
+  `doctor`, `doctor-fuzz` and `config-file` are new.
 
 ## Private `/run` (after commit `a043ebf`)
 
@@ -184,6 +217,6 @@ Changed behavior:
 | `vpn.extraAddressFamilies` | `serviceConfig.RestrictAddressFamilies` (values still apply; warns) |
 
 New options: the `wireguard.peer`, `privateKeyFile`, `addresses` and `mtu`
-shorthand (it re-resolves a hostname endpoint every 300 seconds),
+shorthand (it resolves a host name again every 300 seconds),
 [`connectToHost.tcp`](../guides/host-services.md), and the
 read-only `derived.hostLink.enable`, `hostInterface` and `nsInterface`.

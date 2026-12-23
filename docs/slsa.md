@@ -1,6 +1,6 @@
 # SLSA build scope
 
-This repository provides NixOS networking modules, scripts, and examples. It
+This repository provides NixOS networking modules, Rust programs, and examples. It
 does not currently publish compiled GitHub release assets; the documentation
 site is the public release surface and consumers use reviewed source directly.
 

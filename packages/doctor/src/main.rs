@@ -35,9 +35,9 @@ an unreadable manifest.
 manifest), verdict (\"ok\" or \"problems\"), problems [{code, severity (\"critical\"
 or \"degraded\"), message, hint (one command line), note (prose or null)}],
 exceptions, namespaceExists, units {unit: ActiveState}, firewall,
-hostForwardGuard, endpointPinning (\"match\", \"differs\", \"missing\" or
-\"unknown\"; null if not checked), interfaces {name: {kind, mtu, up}},
-ipv6Disabled, routesIPv4, routesIPv6, installedPeerCount,
+hostForwardGuard (the host-link table), endpointPinning (\"match\", \"differs\",
+\"missing\" or \"unknown\"; null if not checked), interfaces
+{name: {kind, mtu, up}}, ipv6Disabled, routesIPv4, routesIPv6, installedPeerCount,
 handshakeAgesSeconds, services
 {name: {state, mainPID, processAttached, resolvConfBound}}, sockets
 {name: {state, namespacePath}}.";

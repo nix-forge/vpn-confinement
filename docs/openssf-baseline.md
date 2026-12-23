@@ -1,7 +1,8 @@
 # OpenSSF baseline policy
 
 This repository uses the [OSPS Baseline](https://baseline.openssf.org/versions/2026-08-28)
-version 2026.08.28 as its security policy reference. The policy covers the NixOS modules, scripts, examples,
+version 2026.08.28 as its security policy reference. The policy
+covers the NixOS modules, Rust programs, examples,
 documentation site, CI, and source history.
 
 ## Current assessed status
@@ -46,6 +47,7 @@ Use the commands in [CONTRIBUTING.md](../CONTRIBUTING.md):
 
     nix fmt
     nix flake check --show-trace --system x86_64-linux
+    bash site/scripts/generate-options.sh x86_64-linux
     bun install --cwd site --frozen-lockfile
     bun run --cwd site build
 

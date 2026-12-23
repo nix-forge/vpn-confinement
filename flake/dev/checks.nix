@@ -8,6 +8,9 @@
       ...
     }:
     let
+      # The package with its unit tests, which hosts that build it skip.
+      unitTests = package: package.overrideAttrs { doCheck = true; };
+
       # Lints a Rust package, with its own sources and pinned crates.
       clippy =
         package:
@@ -35,27 +38,28 @@
         {
           # Every evaluation-time property: rejections and warnings, the
           # service audit, and the firewall over the option matrix.
-          eval = import ../tests/eval {
+          eval = import ../../tests/eval {
             inherit pkgs;
             inherit (pkgs) lib;
-            module = ../modules;
+            module = ../../modules;
           };
         }
         # The VM tests need KVM; they run on x86_64-linux only.
         // lib.optionalAttrs (system == "x86_64-linux") {
-          vm-leaks = vmTest ../tests/vm/leaks.nix;
-          vm-services = vmTest ../tests/vm/services.nix;
-          vm-features = vmTest ../tests/vm/features.nix;
+          vm-leaks = vmTest ../../tests/vm/leaks.nix;
+          vm-services = vmTest ../../tests/vm/services.nix;
+          vm-config-file = vmTest ../../tests/vm/config-file.nix;
+          vm-ports = vmTest ../../tests/vm/ports.nix;
         };
     in
     {
       checks = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
         {
-          # Building the packages runs their unit tests.
-          inherit (config.packages) doctor tunnel;
+          doctor = unitTests config.packages.doctor;
           doctor-clippy = clippy config.packages.doctor;
-          tunnel-clippy = clippy config.packages.tunnel;
-          test-tools-clippy = clippy (pkgs.callPackage ../tests/tools/package.nix { });
+          config-file = unitTests config.packages.config-file;
+          config-file-clippy = clippy config.packages.config-file;
+          test-tools-clippy = clippy (pkgs.callPackage ../../tests/tools/package.nix { });
 
           options-doc-generation = config.packages.options-doc-json;
         }

@@ -1,4 +1,4 @@
-# Reads provider files for wireguard.configFile. modules/vpn-confinement/config-file.nix
+# The program behind wireguard.configFile. modules/vpn-confinement/config-file.nix
 # runs it with the settings of one namespace.
 { lib, rustPlatform }:
 let
@@ -18,6 +18,9 @@ rustPlatform.buildRustPackage {
   };
   # Crates are pinned by the lock file alone, so an update changes one file.
   cargoLock.lockFile = ./Cargo.lock;
+
+  # Every host that enables this builds it. flake/dev/checks.nix runs the tests.
+  doCheck = false;
 
   strictDeps = true;
   __structuredAttrs = true;

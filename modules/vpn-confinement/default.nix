@@ -6,7 +6,7 @@
     ./proxies.nix
     ./run.nix
     ./units.nix
-    ./assertions.nix
+    ./assertions
     ./doctor.nix
   ];
 }

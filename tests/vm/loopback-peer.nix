@@ -3,7 +3,7 @@
 # Clients: namespace keys a (10.100.0.2) and b (10.100.0.3).
 { lib, pkgs, ... }:
 let
-  common = import ./common.nix;
+  common = import ../common.nix;
   inherit (common) keys tunnel;
   tools = pkgs.callPackage ../tools/package.nix { };
   keyFile = name: {

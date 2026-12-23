@@ -5,7 +5,7 @@ _: {
       doctor = pkgs.callPackage ../packages/doctor/package.nix { };
       doctor-fuzz = pkgs.callPackage ../packages/doctor/fuzz/package.nix { };
       # Reads provider files for wireguard.configFile.
-      tunnel = pkgs.callPackage ../packages/tunnel/package.nix { };
+      config-file = pkgs.callPackage ../packages/config-file/package.nix { };
     };
   };
 }

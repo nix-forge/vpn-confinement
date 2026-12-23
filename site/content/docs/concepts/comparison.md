@@ -34,7 +34,7 @@ This table describes its
 | Root services | Rejected without an exception | Allowed |
 | Service sandbox | Private `/run`, no capabilities, hidden processes | Hides the host's DNS services |
 | Destination allowlist inside the tunnel | Yes | No |
-| Outer WireGuard traffic limited to the VPN server | Yes, by default | No |
+| Encrypted traffic limited to the VPN server | Yes, by default | No |
 | Diagnostics | `vpn-confinement-doctor` | `systemctl` and `wg show` |
 
 Choose theirs for desktop apps, mDNS, or services that need to open connections

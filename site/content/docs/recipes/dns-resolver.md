@@ -5,8 +5,8 @@ description: Send the host's own DNS lookups through the VPN with Unbound and Bl
 
 Blocky runs on the host and answers its lookups. It forwards them to Unbound in
 the VPN namespace, so they leave through the tunnel. DNS uses port 53 over both
-protocols, so publish both. With only TCP, forwarders that try UDP first time
-out.
+protocols, so publish both. With only TCP, a forwarder that tries UDP first
+gets no answer.
 
 ```nix
 { config, lib, ... }:

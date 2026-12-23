@@ -32,15 +32,15 @@ provider's host name, and pinning limits the encrypted traffic to the addresses
 found. If that matters to you, replace the name in the file with an IP address.
 
 With Nix options, use the provider's IP address in `peer.endpoint`; resolve a
-hostname once with `getent ahostsv4 <host>`.
+host name once with `getent ahostsv4 <host>`.
 
-`wireguard.allowHostnameEndpoints = true` accepts a hostname. The NixOS peer
+`wireguard.allowHostnameEndpoints = true` accepts a host name. The NixOS peer
 units resolve it inside the confinement namespace but with the host's `/run`, so
 a running nscd resolves it through the host resolver and the ISP sees the
-provider hostname. Without nscd, the lookup fails and the tunnel does not start.
-The `peer` shorthand re-resolves the hostname every 300 seconds; a manually
+provider's host name. Without nscd, the lookup fails and the tunnel never connects.
+The `peer` shorthand resolves the name again every 300 seconds; a manually
 defined interface needs `dynamicEndpointRefreshSeconds`. Endpoint pinning is off
-by default with this option and cannot cover hostname peers. `highAssurance`
+by default with this option and cannot cover such peers. `highAssurance`
 rejects it.
 
 ## Root and privileges
@@ -105,9 +105,11 @@ These hand the service a host connection that the namespace does not control:
   be replaced with a link to a socket;
 - `BindPaths` or `BindReadOnlyPaths` whose source is `/run` itself, overlaps
   host IPC under it (the paths [`vpn.hostRuntimePaths`](#host-runtime-paths)
-  rejects; `/var/run` counts as `/run`), lies under the Nix daemon socket or
-  the Incus state directory, or under `/proc` or `/dev/fd`, whose paths can
-  lead back to host files. Other sources under `/run`, such as staging
+  rejects; `/var/run` counts as `/run`), lies under another path that the
+  sandbox hides (the Nix daemon socket, or the state of Incus, LXD,
+  NetworkManager or dhcpcd), contains such a path and is mounted elsewhere
+  (`/var/lib:/data`), or lies under `/proc` or `/dev/fd`, whose paths can lead
+  back to host files. Other sources under `/run`, such as staging
   directories or secrets, are fine. Any mount whose destination is `/run`
   itself fails evaluation in every profile;
 - any of the paths above written with quotes, C escapes such as `\x2f`,

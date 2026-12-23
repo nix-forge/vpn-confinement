@@ -63,6 +63,13 @@ If you already use sops-nix or agenix, see
 
 ### Declare the tunnel
 
+Create `vpn.nix` next to `configuration.nix`, with one of the two versions below.
+If your configuration is in a Git repository, run `git add vpn.nix`: flakes
+ignore files that Git does not know.
+
+`vpn` in `namespaces.vpn` is a name that you choose. Commands and services refer
+to the namespace by it.
+
 ```nix tab="Provider file"
 {
   services.vpnConfinement.namespaces.vpn.wireguard.configFile =
@@ -122,7 +129,7 @@ without sending any traffic:
 ```console
 $ sudo vpn-confinement-doctor
 vpn: OK
-  wg0; balanced profile; service policy profile; DNS strict; IPv6 disable
+  wg0; balanced profile; DNS strict; IPv6 disable
   handshakes: 6 s ago
 ```
 
@@ -132,6 +139,8 @@ If something is wrong, it prints the cause and a `fix:` command.
 <Step>
 
 ### Confine your service
+
+Add this line to `vpn.nix`, inside the braces:
 
 ```nix title="vpn.nix"
 systemd.services.my-service.vpn.enable = true;

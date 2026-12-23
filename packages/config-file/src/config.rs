@@ -69,7 +69,7 @@ impl fmt::Debug for Key {
     }
 }
 
-/// A host name, checked so that it can only be a name.
+/// The host part of an endpoint. A name is checked, so that it can only be one.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Host {
     Address(IpAddr),
@@ -164,17 +164,6 @@ fn is_domain(value: &str) -> bool {
         && name.contains(|c: char| c.is_ascii_alphabetic())
 }
 
-/// The settings of one section that may appear once.
-struct Setting<T> {
-    value: Option<T>,
-}
-
-impl<T> Default for Setting<T> {
-    fn default() -> Self {
-        Self { value: None }
-    }
-}
-
 /// One `key = value` line.
 struct Line<'a> {
     number: usize,
@@ -213,8 +202,8 @@ impl Line<'_> {
             .collect()
     }
 
-    fn set<T>(&self, setting: &mut Setting<T>, value: T) -> Result<(), Error> {
-        match setting.value.replace(value) {
+    fn set<T>(&self, setting: &mut Option<T>, value: T) -> Result<(), Error> {
+        match setting.replace(value) {
             None => Ok(()),
             Some(_) => Err(self.error("is set twice")),
         }
@@ -224,11 +213,11 @@ impl Line<'_> {
 #[derive(Default)]
 struct RawPeer {
     line: usize,
-    public_key: Setting<Key>,
-    preshared_key: Setting<Key>,
+    public_key: Option<Key>,
+    preshared_key: Option<Key>,
     allowed_ips: Vec<Cidr>,
-    endpoint: Setting<Endpoint>,
-    keepalive: Setting<Option<u16>>,
+    endpoint: Option<Endpoint>,
+    keepalive: Option<u16>,
 }
 
 impl RawPeer {
@@ -254,7 +243,7 @@ impl RawPeer {
                 } else {
                     line.number()?
                 };
-                line.set(&mut self.keepalive, (seconds > 0).then_some(seconds))
+                line.set(&mut self.keepalive, seconds)
             }
             _ => Err(line.error("is not a known [Peer] setting")),
         }
@@ -266,23 +255,23 @@ impl RawPeer {
             return Err(missing("AllowedIPs"));
         }
         Ok(Peer {
-            public_key: self.public_key.value.ok_or_else(|| missing("PublicKey"))?,
-            preshared_key: self.preshared_key.value,
-            endpoint: self.endpoint.value.ok_or_else(|| missing("Endpoint"))?,
+            public_key: self.public_key.ok_or_else(|| missing("PublicKey"))?,
+            preshared_key: self.preshared_key,
+            endpoint: self.endpoint.ok_or_else(|| missing("Endpoint"))?,
             allowed_ips: self.allowed_ips,
-            keepalive: self.keepalive.value.flatten(),
+            keepalive: self.keepalive.filter(|seconds| *seconds > 0),
         })
     }
 }
 
 #[derive(Default)]
 struct RawInterface {
-    private_key: Setting<Key>,
+    private_key: Option<Key>,
     addresses: Vec<Cidr>,
     dns: Vec<IpAddr>,
     search: Vec<String>,
-    mtu: Setting<u16>,
-    listen_port: Setting<u16>,
+    mtu: Option<u16>,
+    listen_port: Option<u16>,
     ignored: Vec<String>,
 }
 
@@ -399,15 +388,12 @@ impl FromStr for Config {
             return Err(missing("[Peer] section"));
         }
         Ok(Self {
-            private_key: interface
-                .private_key
-                .value
-                .ok_or_else(|| missing("PrivateKey"))?,
+            private_key: interface.private_key.ok_or_else(|| missing("PrivateKey"))?,
             addresses: interface.addresses,
             dns: interface.dns,
             search: interface.search,
-            mtu: interface.mtu.value,
-            listen_port: interface.listen_port.value,
+            mtu: interface.mtu,
+            listen_port: interface.listen_port,
             ignored: interface.ignored,
             peers,
         })

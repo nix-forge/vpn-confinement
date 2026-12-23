@@ -16,7 +16,8 @@ let
     optionalString
     ;
   cfg = config.services.vpnConfinement;
-  vpnLib = import ./lib.nix { inherit lib; };
+  addresses = import ./addresses.nix { inherit lib; };
+  names = import ./names.nix { inherit lib; };
   rulesets = import ./nftables.nix { inherit lib pkgs; };
   namespaces = lib.filterAttrs (_: ns: ns.enable) cfg.namespaces;
   # The others get their tunnel from config-file.nix.
@@ -32,20 +33,21 @@ let
   nft = lib.getExe pkgs.nftables;
   mkdir = lib.getExe' pkgs.coreutils "mkdir";
   sysctl = lib.getExe' pkgs.procps "sysctl";
-  netnsUnit = name: "vpn-confinement-netns@${name}.service";
-  pinningUnit = name: "vpn-confinement-endpoint-pinning@${name}.service";
-  wireguardUnit = ns: "wireguard-${ns.wireguard.interface}.service";
+  netnsUnit = name: "${names.netnsUnit name}.service";
+  pinningUnit = name: "${names.endpointPinningUnit name}.service";
+  wireguardUnit = ns: "${names.wireguardUnit ns}.service";
   bindTo = units: {
     after = units;
     bindsTo = units;
   };
-  # A managed namespace that holds the WireGuard UDP socket, if any.
-  managedSocketNamespace =
+  # The unit of the namespace that holds the WireGuard UDP socket, if this
+  # module manages it.
+  socketNetnsUnits =
     ns:
     let
-      socketNamespace = ns.wireguard.socketNamespace;
+      socketNamespace = names.socketNamespace ns;
     in
-    if socketNamespace != null && namespaces ? ${socketNamespace} then socketNamespace else null;
+    optional (socketNamespace != null && namespaces ? ${socketNamespace}) (netnsUnit socketNamespace);
 
   helperHardening = {
     NoNewPrivileges = true;
@@ -57,10 +59,6 @@ let
     RemainAfterExit = true;
   };
 
-  # A fixed path, so that a policy change does not change the unit. systemd
-  # then reloads it, and the tunnel and its services keep running.
-  policyPath = name: "vpn-confinement/${name}/policy.nft";
-
   # nixpkgs starts peers after network-online.target, for endpoints that are
   # host names. An address needs no network: the peer, and with it every
   # confined service, would only wait longer at boot.
@@ -69,7 +67,7 @@ let
       _: ns:
       lib.genAttrs'
         (builtins.filter (unit: lib.hasInfix "-peer-" unit && !lib.hasSuffix "-refresh.service" unit) (
-          config.systemd.targets."wireguard-${ns.wireguard.interface}".wants or [ ]
+          config.systemd.targets.${names.wireguardUnit ns}.wants or [ ]
         ))
         (
           unit:
@@ -83,13 +81,13 @@ let
     let
       policy = rulesets.namespace name ns;
       link = ns.derived.hostLink;
-      guard = rulesets.hostLink name ns;
+      hostLinkTable = rulesets.hostLink name ns;
       removeHostLink = optionalString link.enable ''
-        ${nft} delete table inet ${guard.table} 2>/dev/null || true
+        ${nft} delete table inet ${hostLinkTable.name} 2>/dev/null || true
         ${ip} link del ${link.hostInterface} 2>/dev/null || true
       '';
       inNamespace = "${ip} netns exec ${name}";
-      loadPolicy = "${inNamespace} ${nft} -f /etc/${policyPath name}";
+      loadPolicy = "${inNamespace} ${nft} -f /etc/${names.policyFile name}";
     in
     {
       description = "Prepare VPN confinement namespace ${name}";
@@ -103,13 +101,8 @@ let
         ];
       };
       reloadTriggers = [ policy.file ];
-      # The old connections go too: the new rules would let them continue as
-      # established. Ones that are still allowed are picked up again.
-      reload = ''
-        set -eu
-        ${loadPolicy}
-        ${inNamespace} ${lib.getExe' pkgs.conntrack-tools "conntrack"} -F
-      '';
+      # Open connections meet the new rules with their next packet.
+      reload = loadPolicy;
       # postStop (ExecStopPost) also runs after a failed start.
       script = ''
         set -eu
@@ -130,7 +123,7 @@ let
         # Containers may refuse the write, and only ping depends on it.
         ${inNamespace} ${sysctl} -q -w net.ipv4.ping_group_range="$(${sysctl} -n net.ipv4.ping_group_range)" || true
         ${optionalString link.enable ''
-          ${nft} -f ${guard.file}
+          ${nft} -f ${hostLinkTable.file}
           ${ip} link del ${link.hostInterface} 2>/dev/null || true
           ${ip} link add ${link.hostInterface} type veth peer name ${link.nsInterface} netns ${name}
           ${ip} addr replace ${link.hostAddressIPv4}/30 dev ${link.hostInterface}
@@ -148,14 +141,13 @@ let
   pinningService =
     name: ns:
     let
-      policy = rulesets.endpoint name ns (
+      policy = rulesets.endpointPinning name ns (
         config.networking.wireguard.interfaces.${ns.wireguard.interface} or { }
       );
-      source = managedSocketNamespace ns;
-      socketNamespace = ns.wireguard.socketNamespace;
+      socketNamespace = names.socketNamespace ns;
     in
     mkMerge [
-      (bindTo (optional (source != null) (netnsUnit source)))
+      (bindTo (socketNetnsUnits ns))
       {
         description = "Pin WireGuard endpoints of ${ns.wireguard.interface}";
         # Load after host nftables. Not partOf it: a restart there would
@@ -170,14 +162,14 @@ let
             ProtectHome = true;
             CapabilityBoundingSet = [ "CAP_NET_ADMIN" ];
           }
-          // lib.optionalAttrs (socketNamespace != null && socketNamespace != "init") {
-            NetworkNamespacePath = "/run/netns/${socketNamespace}";
+          // lib.optionalAttrs (socketNamespace != null) {
+            NetworkNamespacePath = names.netnsPath socketNamespace;
           };
         script = ''
           set -eu
           ${nft} -f ${policy.file}
         '';
-        postStop = "${nft} delete table inet ${policy.table} >/dev/null 2>&1 || true";
+        postStop = "${nft} delete table inet ${policy.name} >/dev/null 2>&1 || true";
       }
     ];
 
@@ -186,7 +178,7 @@ let
     bindTo (
       [ (netnsUnit name) ]
       ++ optional ns.wireguard.endpointPinning.enable (pinningUnit name)
-      ++ optional (managedSocketNamespace ns != null) (netnsUnit (managedSocketNamespace ns))
+      ++ socketNetnsUnits ns
     );
 
   wireguardInterface =
@@ -206,7 +198,7 @@ let
       }
       (mkIf (peer != null) {
         # nixpkgs requires a refresh loop to keep a hostname endpoint current.
-        dynamicEndpointRefreshSeconds = mkIf ((vpnLib.parseEndpoint peer.endpoint).family == "dns") (
+        dynamicEndpointRefreshSeconds = mkIf ((addresses.parseEndpoint peer.endpoint).family == "dns") (
           mkDefault 300
         );
         privateKeyFile = mkDefault ns.wireguard.privateKeyFile;
@@ -229,19 +221,15 @@ in
 {
   config = mkIf cfg.enable {
     systemd.services = mkMerge [
+      (mapAttrs' (name: ns: nameValuePair (names.netnsUnit name) (netnsService name ns)) namespaces)
       (mapAttrs' (
-        name: ns: nameValuePair "vpn-confinement-netns@${name}" (netnsService name ns)
-      ) namespaces)
-      (mapAttrs' (
-        name: ns: nameValuePair "vpn-confinement-endpoint-pinning@${name}" (pinningService name ns)
+        name: ns: nameValuePair (names.endpointPinningUnit name) (pinningService name ns)
       ) pinned)
-      (mapAttrs' (
-        name: ns: nameValuePair "wireguard-${ns.wireguard.interface}" (wireguardService name ns)
-      ) namespaces)
+      (mapAttrs' (name: ns: nameValuePair (names.wireguardUnit ns) (wireguardService name ns)) namespaces)
       peerUnits
     ];
     environment.etc = mapAttrs' (
-      name: ns: nameValuePair (policyPath name) { source = (rulesets.namespace name ns).file; }
+      name: ns: nameValuePair (names.policyFile name) { source = (rulesets.namespace name ns).file; }
     ) namespaces;
     networking.wireguard.interfaces = mapAttrs' (
       name: ns: nameValuePair ns.wireguard.interface (wireguardInterface name ns)

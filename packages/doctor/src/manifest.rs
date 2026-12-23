@@ -1,5 +1,6 @@
 //! The configuration the module was built with. `doctor.nix` writes it; an
-//! unknown or missing field is an error, so the two cannot drift apart.
+//! unknown or missing field is an error, so the two cannot drift apart. Serde
+//! reads a missing `Option` as null, except with `deserialize_with`.
 
 use std::collections::BTreeMap;
 
@@ -31,60 +32,56 @@ pub struct Tools {
 pub struct Namespace {
     pub allow_insecure_key_material: bool,
     /// The provider's file, if the tunnel comes from one. `peers` is then empty.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub config_file: Option<String>,
     pub dns: String,
-    pub endpoint_table: String,
     pub exceptions: Vec<String>,
-    pub forwards: Vec<Forward>,
     /// Sockets without `vpn.enable` that listen in the namespace.
     pub helper_sockets: Vec<String>,
-    pub host: HostLink,
-    pub host_link_interface: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub host_link: Option<HostLink>,
     pub interface: String,
     pub interface_kind: String,
     pub ipv6: String,
     pub key_files: Vec<String>,
     pub peers: Vec<Peer>,
-    pub published_ports: Ports,
+    pub published_ports: Vec<PublishedPort>,
     pub resolv_conf: String,
     pub security_profile: String,
     pub service_policy: String,
     pub services: Vec<String>,
+    /// The namespace that sends the encrypted traffic, if not the host's.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub socket_namespace: Option<String>,
     pub sockets: Vec<String>,
     pub tables: Tables,
+    pub units: Units,
 }
 
-/// A host socket whose connections go to a port in the namespace.
+/// A port of the namespace that something outside it can reach.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Forward {
-    pub socket: String,
-    /// Who may connect: `localhost` or `lan`.
+pub struct PublishedPort {
+    /// Who may connect: `host`, over the host link; or `localhost` or `lan`,
+    /// through a socket unit on the host.
     pub to: String,
-    pub host_port: u16,
+    pub protocol: String,
     pub port: u16,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub host_port: Option<u16>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub socket: Option<String>,
 }
 
-/// Ports that the host reaches over the host link.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Ports {
-    pub tcp: Vec<u16>,
-    pub udp: Vec<u16>,
-}
-
-/// The host side of the host link; every field is null when it is off.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostLink {
-    #[serde(rename = "forwardTable")]
-    pub forward_table: Option<String>,
+    pub host_interface: String,
+    pub ns_interface: String,
     #[serde(rename = "hostAddressIPv4")]
-    pub host_address: Option<String>,
-    pub interface: Option<String>,
+    pub host_address: String,
     #[serde(rename = "nsAddressIPv4")]
-    pub ns_address: Option<String>,
+    pub ns_address: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -97,11 +94,35 @@ pub struct Peer {
     pub key_hash: String,
 }
 
-/// Ruleset files the module loads; live tables are compared with them.
+/// The nftables tables that the module loads.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Tables {
-    pub endpoint: Option<String>,
-    pub host_link: Option<String>,
-    pub namespace: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub endpoint_pinning: Option<Table>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub host_link: Option<Table>,
+    pub namespace: Table,
+}
+
+/// The name of a table, and the ruleset file that the live one is compared with.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Table {
+    pub name: String,
+    pub file: String,
+}
+
+/// The units that carry the tunnel, without the `.service` suffix.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Units {
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub config_file: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub endpoint_pinning: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub endpoint_resolver: Option<String>,
+    pub netns: String,
+    pub wireguard: String,
 }
