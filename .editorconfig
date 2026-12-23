@@ -13,8 +13,9 @@ trim_trailing_whitespace = true
 indent_size = unset
 trim_trailing_whitespace = false
 
-[*.py]
-indent_size = 4
+[*.rs]
+# rustfmt owns indentation, such as aligned lines in multi-line strings.
+indent_size = unset
 
 [*.mdx]
 indent_size = unset

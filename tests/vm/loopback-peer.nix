@@ -3,8 +3,9 @@
 # Clients: namespace keys a (10.100.0.2) and b (10.100.0.3).
 { lib, pkgs, ... }:
 let
-  common = import ./common.nix;
+  common = import ../common.nix;
   inherit (common) keys tunnel;
+  tools = pkgs.callPackage ../tools/package.nix { };
   keyFile = name: {
     "wg-test/${name}.key" = {
       text = keys.${name}.private;
@@ -43,10 +44,10 @@ in
       })
       {
         tunnel-resolver = lib.concatStringsSep " " [
-          "${pkgs.dnsmasq}/bin/dnsmasq --keep-in-foreground --pid-file= --no-resolv --no-hosts"
+          "${lib.getExe pkgs.dnsmasq} --keep-in-foreground --pid-file= --no-resolv --no-hosts"
           "--bind-interfaces --listen-address=${tunnel.server4} --address=/test/${tunnel.server4}"
           "--log-queries --log-facility=-"
         ];
-        tunnel-canary = "${pkgs.python3}/bin/python3 ${./canary.py}";
+        tunnel-canary = lib.getExe' tools "canary";
       };
 }

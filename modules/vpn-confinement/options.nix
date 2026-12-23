@@ -8,7 +8,8 @@ let
     mkOption
     types
     ;
-  vpnLib = import ./lib.nix { inherit lib; };
+  addresses = import ./addresses.nix { inherit lib; };
+  names = import ./names.nix { inherit lib; };
   vpnTypes = import ./types.nix { inherit lib; };
   cfg = config.services.vpnConfinement;
   enabledNames = lib.attrNames (lib.filterAttrs (_: ns: ns.enable) cfg.namespaces);
@@ -25,13 +26,42 @@ let
       readOnly = true;
       inherit description;
     };
-  # Old option paths. assertions.nix reports their use.
+  # Old option paths. assertions/namespace.nix reports their use.
   removed =
     type: description:
     mkOption {
       type = types.nullOr type;
       default = null;
       visible = false;
+      inherit description;
+    };
+
+  # TCP ports that sockets on the host proxy into the namespace.
+  proxiedPortsOption =
+    description:
+    mkOption {
+      type = types.listOf (
+        types.coercedTo types.port (port: { inherit port; }) (
+          types.submodule (
+            { config, ... }: {
+              options = {
+                port = mkOption {
+                  type = types.port;
+                  description = "Port that the service listens on.";
+                };
+                hostPort = mkOption {
+                  type = types.port;
+                  default = config.port;
+                  defaultText = literalExpression "port";
+                  description = "Port that clients connect to on the host.";
+                };
+              };
+            }
+          )
+        )
+      );
+      default = [ ];
+      example = literalExpression "[ 8080 { port = 80; hostPort = 8081; } ]";
       inherit description;
     };
 
@@ -44,13 +74,13 @@ let
       type = vpnTypes.endpoint;
       example = "192.0.2.1:51820";
       description = ''
-        VPN server endpoint. Use a literal IP. A hostname needs
+        VPN server endpoint. Use a literal IP. A host name needs
         wireguard.allowHostnameEndpoints; the shorthand then re-resolves it
         every 300 seconds.
       '';
     };
     presharedKeyFile =
-      option (types.nullOr vpnTypes.keyFile) null
+      option (types.nullOr vpnTypes.secretFile) null
         "Optional preshared key file outside the Nix store.";
     persistentKeepalive = option (types.nullOr (
       types.ints.between 1 65535
@@ -60,13 +90,14 @@ let
   namespaceModule =
     { name, config, ... }:
     let
-      hostLinkEnabled = config.hostLink.enable || config.publishToHost.tcp != [ ];
+      hostLinkEnabled =
+        config.hostLink.enable || config.publishToHost.tcp != [ ] || config.publishToHost.udp != [ ];
       subnet =
         if config.hostLink.subnetIPv4 != null then
           config.hostLink.subnetIPv4
         else
-          vpnLib.autoHostLinkSubnet name;
-      derivedFwMark = vpnLib.wireguardFwMark config.wireguard.interface;
+          names.hostLinkSubnet name;
+      derivedFwMark = names.endpointPinningMark config.wireguard.interface;
     in
     {
       options = {
@@ -79,7 +110,7 @@ let
               "highAssurance"
             ])
             "balanced"
-            ''Namespace preset. "highAssurance" turns weaker compatibility paths into evaluation failures and requires a destination allowlist.'';
+            ''How strict the checks are. "balanced" warns about most risky settings. "highAssurance" rejects them, and requires strict DNS and egress.allowedCidrs.'';
 
         servicePolicy =
           option
@@ -97,21 +128,34 @@ let
             '';
 
         wireguard = {
-          interface = option vpnTypes.interfaceName "wg0" "WireGuard interface moved into this namespace.";
+          interface =
+            option vpnTypes.interfaceName "wg0"
+              "Name of the WireGuard interface in this namespace. Each namespace needs a different one.";
 
-          privateKeyFile = option (types.nullOr vpnTypes.keyFile) null ''
-            Managed peer shorthand: private key file outside the Nix store. Used
-            when wireguard.peer is set.
+          configFile = option (types.nullOr vpnTypes.secretFile) null ''
+            Path of the WireGuard file from the VPN provider, outside the Nix
+            store. Do not set privateKeyFile, addresses, mtu or peer as well.
+            The file also gives the DNS servers, unless you set dns.servers. It
+            is read when the tunnel starts, so mistakes in it are reported then and not at
+            build time. Commands in it (PostUp and similar) never run, and
+            IPv6 entries are left out while ipv6.mode = "disable". Endpoints
+            may be host names: the host resolves them, and endpointPinning
+            follows. Rejected in highAssurance.
+          '';
+
+          privateKeyFile = option (types.nullOr vpnTypes.secretFile) null ''
+            Private key file for the tunnel that wireguard.peer defines, outside
+            the Nix store.
           '';
           addresses = option (types.listOf vpnTypes.cidr) [ ] ''
-            Managed peer shorthand: tunnel addresses with prefix, such as
-            10.64.0.2/32. Used when wireguard.peer is set.
+            Addresses of the tunnel that wireguard.peer defines, with prefix,
+            such as 10.64.0.2/32.
           '';
           mtu =
             option (types.nullOr types.ints.positive) null
-              "Managed peer shorthand: optional interface MTU.";
+              "MTU of the tunnel that wireguard.peer defines. Null uses the default.";
           peer = option (types.nullOr (types.submodule { options = peerOptions; })) null ''
-            Managed single-peer shorthand. When set, the module defines
+            The VPN server, for a tunnel with one peer. When set, the module defines
             networking.wireguard.interfaces.<interface> from privateKeyFile,
             addresses, mtu and this peer, routing 0.0.0.0/0 (and ::/0 when
             ipv6.mode = "tunnel") through it. Define networking.wireguard
@@ -129,10 +173,11 @@ let
           '';
 
           allowHostnameEndpoints = bool false ''
-            Allow hostname:port peer endpoints. nixpkgs resolves them with
+            Allow hostname:port peer endpoints in Nix settings; configFile does
+            not need this. nixpkgs resolves them with
             `wg set` inside the confinement namespace, which normally succeeds
             only through the host's nscd, so the host resolver sees the
-            provider hostname. Literal IP endpoints are the secure default.
+            provider's host name. Literal IP endpoints are the secure default.
           '';
 
           endpointPinning = {
@@ -141,9 +186,11 @@ let
               default = !config.wireguard.allowHostnameEndpoints;
               defaultText = literalExpression "!wireguard.allowHostnameEndpoints";
               description = ''
-                Restrict the WireGuard outer UDP traffic to the literal peer
-                endpoints with an nftables table in the socket namespace.
-                Requires literal endpoints on every peer.
+                Allow this tunnel's encrypted UDP traffic only to its peers'
+                endpoints, with an nftables table in the socket namespace.
+                Peers in Nix options then need an IP address as endpoint. With
+                configFile, an endpoint may be a host name: the table follows
+                the addresses it resolves to.
               '';
             };
             fwMark = mkOption {
@@ -151,7 +198,7 @@ let
               default = derivedFwMark;
               defaultText = lib.literalMD "derived from `wireguard.interface`";
               apply = mark: if mark == null then derivedFwMark else mark;
-              description = "Firewall mark that identifies this interface's outer UDP traffic.";
+              description = "Firewall mark that identifies this interface's encrypted UDP traffic.";
             };
           };
         };
@@ -173,14 +220,14 @@ let
               '';
           servers =
             option (types.listOf vpnTypes.ip) [ ]
-              "Resolvers reachable through the tunnel, written to the namespace resolv.conf.";
+              "Resolvers reachable through the tunnel, written to the namespace resolv.conf. Required, unless wireguard.configFile names some.";
           search =
             option (types.listOf vpnTypes.domain) [ ]
               "Search domains written to the namespace resolv.conf.";
           allowHostResolverIPC = bool false ''
-            Let services reach host resolver IPC (nscd, systemd-resolved and
-            the system D-Bus). Name lookups are then resolved by the host,
-            outside the tunnel.
+            Let services reach host resolver IPC: nscd, systemd-resolved and
+            the whole system bus, with every other service on it. Name lookups
+            are then resolved by the host, outside the tunnel.
           '';
         };
 
@@ -195,10 +242,56 @@ let
           udp = ports "UDP ports accepted from the WireGuard interface.";
         };
 
-        publishToHost.tcp = ports ''
-          TCP ports that host-local clients may reach at
-          derived.hostLink.nsAddressIPv4. Enables the host link.
+        publishToHost = {
+          tcp = ports ''
+            TCP ports that programs on the host reach at the namespace's own
+            address, derived.hostLink.nsAddressIPv4, and not at localhost: for
+            that, use publishToLocalhost. The service must listen there or on
+            0.0.0.0. Enables the host link.
+          '';
+          udp = ports ''
+            UDP ports that programs on the host reach at the namespace's own
+            address, derived.hostLink.nsAddressIPv4. Enables the host link. DNS
+            uses both protocols: list its port here and in publishToHost.tcp.
+          '';
+        };
+
+        publishToLocalhost.tcp = proxiedPortsOption ''
+          TCP ports that programs on the host reach at localhost, such as a web
+          UI at http://localhost:8080. A proxy connects to the service at the
+          namespace's 127.0.0.1, so the service must listen there or on 0.0.0.0,
+          and sees every client as local.
         '';
+
+        publishToLan = {
+          tcp = proxiedPortsOption ''
+            TCP ports that the local network, and the host itself, reach at the
+            host's address. Opens them in networking.firewall; only addresses in
+            allowedCidrs can connect. A proxy connects to the service at the
+            namespace's 127.0.0.1, so the service must listen there or on 0.0.0.0,
+            and sees every client as local: turn off any option that skips its
+            login for localhost.
+          '';
+          allowedCidrs = mkOption {
+            type = types.listOf vpnTypes.cidr;
+            default = [
+              "10.0.0.0/8"
+              "172.16.0.0/12"
+              "192.168.0.0/16"
+              "169.254.0.0/16"
+              "fc00::/7"
+              "fe80::/10"
+            ];
+            example = [ "192.168.1.0/24" ];
+            description = ''
+              Client addresses that may connect to publishToLan ports. The
+              default is every private range, so a port stays closed to the
+              Internet even on a host with a public address. systemd enforces
+              this with a cgroup filter. Inside a container that lacks one, it
+              only logs a warning: restrict the port in the firewall there.
+            '';
+          };
+        };
 
         connectToHost.tcp = ports ''
           Host TCP ports that confined services reach at 127.0.0.1:<port> in
@@ -208,20 +301,29 @@ let
         '';
 
         egress = {
-          mode = option (types.enum [
-            "allowAllTunnel"
-            "allowList"
-          ]) "allowAllTunnel" "Tunnel egress: everything, or only the allowlist below.";
-          allowedTcpPorts = ports "Destination TCP ports allowed in allowList mode.";
-          allowedUdpPorts = ports "Destination UDP ports allowed in allowList mode.";
+          mode =
+            option
+              (types.enum [
+                "allowAllTunnel"
+                "allowList"
+              ])
+              "allowAllTunnel"
+              ''
+                Where services may connect through the tunnel. "allowAllTunnel"
+                allows every destination. "allowList" allows only what allowedCidrs,
+                allowedTcpPorts and allowedUdpPorts permit; the DNS servers stay
+                reachable. highAssurance uses "allowList" by default.
+              '';
+          allowedTcpPorts = ports "Destination TCP ports allowed in allowList mode: at the addresses in allowedCidrs, or at every address if that is empty.";
+          allowedUdpPorts = ports "Destination UDP ports allowed in allowList mode: at the addresses in allowedCidrs, or at every address if that is empty.";
           allowedCidrs =
             option (types.listOf vpnTypes.cidr) [ ]
-              "Destination addresses or CIDRs allowed in allowList mode. Required in highAssurance.";
+              "Destination addresses or CIDRs allowed in allowList mode: only on the allowed ports, or on every port if both port lists are empty. Required in highAssurance.";
           allowEssentialIcmp = removed types.bool "Removed: related ICMP errors are always accepted.";
         };
 
         hostLink = {
-          enable = bool false "Create a veth link between the host and this namespace, even with no published ports.";
+          enable = bool false "Create a veth link between the host and this namespace, even when publishToHost is empty.";
           hostIf = removed types.str "Removed: see derived.hostLink.hostInterface.";
           nsIf = removed types.str "Removed: see derived.hostLink.nsInterface.";
           subnetIPv4 = option (types.nullOr vpnTypes.ipv4Slash30) null ''
@@ -240,7 +342,7 @@ let
           nsInterface = readOnly types.str "Namespace-side veth name, derived from the namespace name.";
           subnetIPv4 = readOnly types.str "Effective host link /30.";
           hostAddressIPv4 = readOnly types.str "Host-side address of the host link.";
-          nsAddressIPv4 = readOnly types.str "Namespace-side address of the host link. Bind published services here.";
+          nsAddressIPv4 = readOnly types.str "Namespace-side address of the host link. Services in publishToHost must listen here or on 0.0.0.0.";
         };
       };
 
@@ -251,15 +353,15 @@ let
           derived.hostLink =
             let
               when = value: if hostLinkEnabled then value else null;
-              addresses = vpnLib.hostLinkAddresses subnet;
+              inherit (addresses.hostLinkAddresses subnet) hostAddressIPv4 nsAddressIPv4;
             in
             {
               enable = hostLinkEnabled;
-              hostInterface = when (vpnLib.hostLinkInterfaceName "host" name);
-              nsInterface = when (vpnLib.hostLinkInterfaceName "ns" name);
+              hostInterface = when (names.hostLinkInterface "host" name);
+              nsInterface = when (names.hostLinkInterface "ns" name);
               subnetIPv4 = when subnet;
-              hostAddressIPv4 = when addresses.hostAddressIPv4;
-              nsAddressIPv4 = when addresses.nsAddressIPv4;
+              hostAddressIPv4 = when hostAddressIPv4;
+              nsAddressIPv4 = when nsAddressIPv4;
             };
         }
       ];
@@ -287,9 +389,9 @@ in
       description = ''
         Confinement namespaces keyed by name. Each gets a network namespace
         (unit vpn-confinement-netns@<name>), a default-drop nftables policy and
-        a WireGuard interface. Changing the policy restarts the namespace unit,
-        which rebuilds the namespace and restarts its WireGuard interface and
-        services.
+        a WireGuard interface. A new firewall policy is loaded in place.
+        Changing the interface, ipv6.mode or whether there is a host link
+        rebuilds the namespace and restarts its tunnel and services.
       '';
     };
   };

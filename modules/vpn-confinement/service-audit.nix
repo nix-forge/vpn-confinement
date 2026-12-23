@@ -2,6 +2,7 @@
 { lib }:
 let
   inherit (lib) concatStringsSep toList;
+  names = import ./names.nix { inherit lib; };
 
   systemdWords =
     value:
@@ -41,11 +42,15 @@ let
     "ExecStopPost"
   ];
 
-  phasesWith =
-    predicate: serviceConfig:
+  # The Exec settings with a command that privilegedCommand flags.
+  privilegedCommandPhases =
+    serviceConfig:
     builtins.filter (
       # Exec values may be paths or derivations; audit their string form.
-      field: builtins.any (command: predicate (toString command)) (toList (serviceConfig.${field} or [ ]))
+      field:
+      builtins.any (command: privilegedCommand (toString command)) (
+        toList (serviceConfig.${field} or [ ])
+      )
     ) commandFields;
 
   boolean =
@@ -146,6 +151,36 @@ let
       trimmed = if match == null then path else builtins.head match;
     in
     if within "/var/run" trimmed then "/run" + lib.removePrefix "/var/run" trimmed else trimmed;
+  # The path that an entry of a path setting names, as systemd reads it:
+  # without prefixes and quotes, with %t as /run, and without empty and "."
+  # parts.
+  entryPath =
+    entry:
+    let
+      unquoted = lib.replaceStrings [ "\"" "'" ] [ "" "" ] entry;
+      plain = builtins.head (builtins.match "[-+]*(.*)" unquoted);
+      expanded = if lib.hasPrefix "%t" plain then "/run" + lib.removePrefix "%t" plain else plain;
+      parts = builtins.filter (part: part != "" && part != ".") (lib.splitString "/" expanded);
+    in
+    canonical ("/" + concatStringsSep "/" parts);
+  # "source[:destination[:options]]" of BindPaths and BindReadOnlyPaths.
+  parseBind =
+    entry:
+    let
+      paths = map entryPath (lib.splitString ":" entry);
+      source = builtins.head paths;
+    in
+    {
+      inherit source;
+      destination = builtins.elemAt (paths ++ [ source ]) 1;
+    };
+  bindKeys = [
+    "BindPaths"
+    "BindReadOnlyPaths"
+  ];
+  binds =
+    serviceConfig:
+    map parseBind (lib.concatMap (key: systemdWords (serviceConfig.${key} or [ ])) bindKeys);
   # Paths whose real location the check cannot read: //, . or .. parts,
   # specifiers such as %t (/run), and the quotes and C escapes systemd decodes.
   unclear = path: builtins.match ".*(//|/[.][.]?(/.*)?|[%\"'\\].*)" path != null;
@@ -195,22 +230,22 @@ in
     commandFields
     ;
 
-  # Per-service vpn options that accept a risk.
-  exceptionFlags = [
-    "allowRoot"
-    "allowUnsafeCapabilities"
-    "allowPrivilegedCommands"
-    "allowHostSockets"
-  ];
+  inherit privilegedCommandPhases;
 
-  privilegedCommandPhases = phasesWith privilegedCommand;
+  # Per-service vpn options that accept a risk, with their descriptions.
+  exceptionFlags = {
+    allowRoot = "Allow this service to run as root. A root process can leave confinement through root-owned host files and IPC.";
+    allowUnsafeCapabilities = "Allow capabilities other than CAP_NET_BIND_SERVICE. highAssurance requires this for any of them; in balanced it silences the warning about dangerous ones.";
+    allowPrivilegedCommands = "Allow commands that skip the sandbox (prefix +, ! or !!, or PermissionsStartOnly) and commands that evaluation cannot check. highAssurance requires this for them; in balanced it silences the warning.";
+    allowHostSockets = "Allow access to host sockets that the namespace does not control: activation sockets outside it, OpenFile=, standard streams opened from files, bind mounts of host IPC paths, RootDirectory and RootImage. highAssurance requires this for them; in balanced it silences the warning.";
+  };
 
   # Privileged prefixes (+, !, !!) and syntax the check cannot read get one
   # message: both need a review of the command.
   commandWarnings =
     serviceConfig:
     let
-      phases = phasesWith privilegedCommand serviceConfig;
+      phases = privilegedCommandPhases serviceConfig;
     in
     lib.optional (phases != [ ])
       "commands in ${concatStringsSep ", " phases} that the check cannot verify: a privileged prefix (+, !, !!) skips the sandbox, and quoting, separators or line breaks hide the executable";
@@ -252,7 +287,7 @@ in
         nsName != null
         && (socket.vpn.enable or false)
         && socket.vpn.namespace == nsName
-        && (socket.socketConfig.NetworkNamespacePath or null) == "/run/netns/${nsName}";
+        && (socket.socketConfig.NetworkNamespacePath or null) == names.netnsPath nsName;
     in
     lib.unique (
       map (socketName: "${socketName}.socket") (
@@ -311,7 +346,7 @@ in
         map (path: {
           inherit (entry) field;
           inherit path;
-        }) (lib.concatMap (value: found (toString value)) (builtins.filter (v: v != null) entry.values))
+        }) (lib.concatMap (value: found (toString value)) (lib.remove null entry.values))
       ) fields
     );
 
@@ -321,24 +356,8 @@ in
   runOverlays =
     settings:
     let
-      bindKeys = [
-        "BindPaths"
-        "BindReadOnlyPaths"
-      ];
       destination =
-        key: entry:
-        let
-          # Prefixes, quotes, "src:dst[:opts]", %t, "." parts and slashes.
-          plain = lib.replaceStrings [ "\"" "'" ] [ "" "" ] (
-            builtins.head (builtins.match "[-+]*(.*)" entry)
-          );
-          parts = lib.splitString ":" plain;
-          target =
-            if lib.elem key bindKeys then builtins.elemAt (parts ++ [ (builtins.head parts) ]) 1 else plain;
-          expanded = if lib.hasPrefix "%t" target then "/run" + lib.removePrefix "%t" target else target;
-          components = builtins.filter (part: part != "" && part != ".") (lib.splitString "/" expanded);
-        in
-        canonical ("/" + concatStringsSep "/" components);
+        key: entry: if lib.elem key bindKeys then (parseBind entry).destination else entryPath entry;
     in
     lib.concatMap
       (
@@ -361,35 +380,21 @@ in
   # Whether path overlaps host IPC under /run, in either direction.
   hostIPCOverlap = path: builtins.any (ipc: within ipc path || within path ipc) hostIPC;
 
-  # Canonical sources of a service's BindPaths and BindReadOnlyPaths.
-  bindSources =
-    serviceConfig:
-    map (entry: canonical (builtins.head (lib.splitString ":" (lib.removePrefix "-" entry)))) (
-      systemdWords (serviceConfig.BindPaths or [ ])
-      ++ systemdWords (serviceConfig.BindReadOnlyPaths or [ ])
-    );
+  # The host paths that a service binds.
+  bindSources = serviceConfig: map (bind: bind.source) (binds serviceConfig);
 
   # Whether a service sees path under its private /run: it lies in one of
   # the given bind destinations, its RuntimeDirectory or its credentials.
   runtimeVisible =
     serviceConfig: path:
     let
-      destination =
-        entry:
-        let
-          parts = lib.splitString ":" (lib.removePrefix "-" entry);
-        in
-        canonical (builtins.elemAt (parts ++ [ (builtins.head parts) ]) 1);
       visible = [
         "/run/credentials"
       ]
       ++ map (directory: "/run/${directory}") (
         lib.concatMap (lib.splitString ":") (systemdWords (serviceConfig.RuntimeDirectory or [ ]))
       )
-      ++ map destination (
-        systemdWords (serviceConfig.BindPaths or [ ])
-        ++ systemdWords (serviceConfig.BindReadOnlyPaths or [ ])
-      );
+      ++ map (bind: bind.destination) (binds serviceConfig);
     in
     builtins.any (parent: within parent path) visible;
 
@@ -507,15 +512,14 @@ in
       unmasks =
         entry:
         let
-          parts = map canonical (lib.splitString ":" (lib.removePrefix "-" entry));
-          source = builtins.head parts;
-          target = builtins.elemAt (parts ++ [ source ]) 1;
+          written = canonical (builtins.head (lib.splitString ":" (lib.removePrefix "-" entry)));
+          inherit (parseBind entry) source destination;
         in
         !lib.elem entry (sandbox.BindReadOnlyPaths or [ ])
         && (
-          unclear source
+          unclear written
           || source == "/run"
-          || builtins.any (mask: within mask source || (within source mask && target != source)) masked
+          || builtins.any (mask: within mask source || (within source mask && destination != source)) masked
         );
     in
     entries "OpenFile" (entry: !logPath (builtins.head (lib.splitString ":" entry)))

@@ -12,29 +12,13 @@ which one to use:
 
 ```nix
 services.vpnConfinement.namespaces = {
-  downloads = {
-    dns.servers = [ "10.64.0.1" ];
-    wireguard = {
-      interface = "wg-downloads";
-      privateKeyFile = "/var/lib/vpn-confinement/secrets/downloads.key";
-      addresses = [ "10.64.0.2/32" ];
-      peer = {
-        publicKey = "<first provider public key>";
-        endpoint = "192.0.2.1:51820";
-      };
-    };
+  downloads.wireguard = {
+    interface = "wg-downloads";
+    configFile = "/var/lib/vpn-confinement/downloads.conf";
   };
-  scraping = {
-    dns.servers = [ "10.2.0.1" ];
-    wireguard = {
-      interface = "wg-scraping";
-      privateKeyFile = "/var/lib/vpn-confinement/secrets/scraping.key";
-      addresses = [ "10.2.0.2/32" ];
-      peer = {
-        publicKey = "<second provider public key>";
-        endpoint = "198.51.100.1:51820";
-      };
-    };
+  scraping.wireguard = {
+    interface = "wg-scraping";
+    configFile = "/var/lib/vpn-confinement/scraping.conf";
   };
 };
 
@@ -53,8 +37,9 @@ on every unit, or choose a default with `services.vpnConfinement.defaultNamespac
 
 ## Several peers on one tunnel
 
-`wireguard.peer` covers one peer. For more, leave it out and define the
-interface with the regular NixOS options:
+A provider file can have several `[Peer]` sections. In Nix, `wireguard.peer`
+covers one peer. For more, leave it out and define the interface with the
+regular NixOS options:
 
 ```nix
 services.vpnConfinement.namespaces.vpn = {
@@ -63,7 +48,7 @@ services.vpnConfinement.namespaces.vpn = {
 };
 
 networking.wireguard.interfaces.wg0 = {
-  privateKeyFile = "/var/lib/vpn-confinement/secrets/vpn.key";
+  privateKeyFile = "/var/lib/vpn-confinement/vpn.key";
   ips = [ "10.64.0.2/32" ];
   peers = [
     {
@@ -80,7 +65,7 @@ networking.wireguard.interfaces.wg0 = {
 };
 ```
 
-Evaluation rejects a mix of both styles on one interface.
+Evaluation rejects a mix of these styles on one interface.
 
 ## Tunnel inside a tunnel
 

@@ -185,7 +185,7 @@ let
       ];
     };
     # A path literal would copy the key into the Nix store.
-    keyFile = {
+    secretFile = {
       good = [ "/run/keys/wg" ];
       bad = [
         /run/keys/wg
@@ -437,6 +437,7 @@ lib.concatLists [
           "/run/."
           "%t"
           "\"/run\""
+          "\"-/run\""
         ];
         ReadOnlyPaths = [ "+/run" ];
         ExecPaths = [ "/run" ];
@@ -474,6 +475,8 @@ lib.concatLists [
         BindReadOnlyPaths = [
           "-/run/current-system"
           "/nix/store/x:/var/run/y"
+          "\"/srv/quoted:/run/quoted\""
+          "/srv/specifier:%t/specifier"
         ];
       };
     in
@@ -483,6 +486,8 @@ lib.concatLists [
       "/run/credentials/app.service/key"
       "/run/current-system/sw/bin"
       "/run/y"
+      "/run/quoted"
+      "/run/specifier/file"
     ]
     ++ expect "runtimeVisible" visible false [
       "/run/application"

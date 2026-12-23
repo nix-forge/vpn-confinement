@@ -17,8 +17,9 @@ says what the command affects:
 
 ```text
 vpn: 1 problem, 1 critical
-  wg0; balanced profile; service policy profile; DNS strict; IPv6 disable
-  host link: namespace 169.254.18.2, host 169.254.18.1; published TCP 8080
+  wg0; balanced profile; DNS strict; IPv6 disable
+  host link: namespace 169.254.51.190, host 169.254.51.189
+  published to host: TCP 8080
   critical: namespace firewall differs from the configuration: traffic may not be filtered
     note: This replaces only this table.
     fix: ip netns exec vpn /nix/store/…/nft -f /nix/store/…-namespace.nft
@@ -27,8 +28,8 @@ vpn: 1 problem, 1 critical
   handshakes: 42 s ago
 ```
 
-A `critical` problem means traffic may bypass the tunnel or its filters, or a
-key is exposed. Other problems mean something is stopped, which fails closed.
+A `critical` problem means that traffic may bypass the tunnel or its filters, or
+that a key is exposed. Other problems mean something is stopped, which fails closed.
 Exit status `0` means no problems, `1` problems found, and `2` invalid arguments
 or no root access. `exception:` lines list the
 [security exceptions](./security-exceptions.md) that are set, including each
@@ -41,24 +42,28 @@ The checks run in root-cause order and stop at the first cause that explains
 the rest, so one failure gives one problem:
 
 1. units changing state: rerun in a few seconds;
-2. WireGuard key files: present, owned by root and not readable by others. They
-   are checked with `stat` and never opened;
-3. the namespace, WireGuard and pinning units are active. A stopped tunnel is
+2. the provider's file or the WireGuard key files: present, owned by root and
+   not readable by others. They are checked with `stat` and never opened;
+3. the namespace, provider-file, WireGuard and pinning units are active. A stopped tunnel is
    one problem whose fix starts it and the confined services;
 4. `/run/netns/<name>` exists. If it was deleted outside systemd, running
    services keep the old namespace, and the fix rebuilds it;
 5. the namespace firewall, the endpoint-pinning table and the host-link
-   forward-drop table each match the configured ruleset, loaded for comparison
+   table each match the configured ruleset, loaded for comparison
    into a throwaway network namespace. The fix reloads only that table and
    restarts nothing;
 6. only expected interfaces exist, with the expected kind, IPv6 is disabled on
-   each when `ipv6.mode = "disable"`, and routes and installed peers match the
-   configuration;
+   each when `ipv6.mode = "disable"`, no default route avoids WireGuard, and the
+   installed peers match the Nix options. Peers from a provider file are not
+   compared, because the doctor does not open it;
 7. each confined service is running unless nothing wants it, its process is in
    the namespace and sees the namespace `resolv.conf` (compared by inode,
    without reading either file);
-8. activation sockets, including the `connectToHost` listeners, are in the
-   namespace and not failed or stopped.
+8. activation sockets and those of `connectToHost` listen in the namespace and
+   are not failed or stopped, and the host sockets of `publishToLocalhost` and
+   `publishToLan` are active;
+9. endpoints that are host names have been resolved, and the unit that keeps
+   them up to date is not failing.
 
 The command never reads private or preshared keys, sends no network traffic,
 changes no rule and restarts no unit. Its output contains local network

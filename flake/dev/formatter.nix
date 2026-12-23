@@ -48,6 +48,12 @@
       priority = 400;
     };
 
+    rustfmt = {
+      enable = true;
+      edition = "2024";
+      priority = 100;
+    };
+
     shfmt = {
       enable = true;
       indent_size = 2;

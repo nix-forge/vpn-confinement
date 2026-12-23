@@ -1,6 +1,6 @@
 # One evaluation that renders the namespace firewall for every combination of
-# dns.mode, ipv6.mode, egress.mode and host publishing. check_policy.py then
-# checks the rendered rules, and the kernel checks each file.
+# dns.mode, ipv6.mode, egress.mode and host publishing. check-policy (tests/tools)
+# then loads the rendered rules into a kernel and checks what it reports.
 {
   lib,
   mkNamespace,
@@ -83,6 +83,8 @@ let
           "m14"
         else if name == "m13" then
           "uplink"
+        else if name == "m12" then
+          "init"
         else
           null;
       ns = {
@@ -115,7 +117,12 @@ let
           tcp = lib.optional combo.publish 51413;
           udp = lib.optional combo.publish 51413;
         };
-        publishToHost.tcp = lib.optional combo.publish 8080;
+        # Different ports per protocol, and namespaces that publish only one,
+        # so a rule for the wrong protocol cannot pass.
+        publishToHost = {
+          tcp = lib.optional (combo.publish && lib.mod index 4 != 2) 8080;
+          udp = lib.optional (combo.publish && lib.mod index 4 != 1) 53;
+        };
       };
       wg = {
         ips = [ "10.64.0.2/32" ] ++ lib.optional tunnel6 "fd00::2/128";
@@ -178,7 +185,7 @@ let
       lib.concatMap (
         text:
         let
-          found = builtins.split "table inet ([A-Za-z0-9_]+)" text;
+          found = builtins.split "table inet ([A-Za-z0-9_.-]+)" text;
         in
         lib.concatMap (part: if builtins.isList part then part else [ ]) found
       ) (textOf unit)
@@ -205,6 +212,14 @@ let
       pinTables "vpn.apps" == [ ]
       || lib.intersectLists (pinTables "vpn.apps") (pinTables "vpn-apps") != [ ]
     ) "endpoint-pinning tables of vpn.apps and vpn-apps are missing or collide"
+    # A peer at an address must not hold confined services until the network
+    # is up.
+    ++ lib.concatMap (
+      unit:
+      lib.optional (lib.elem "network-online.target"
+        config.systemd.services.${unit}.after
+      ) "${unit} waits for the network"
+    ) (builtins.filter (lib.hasInfix "-peer-") (lib.attrNames config.systemd.services))
     # Kernels booted with ipv6.disable=1 have no IPv6 sysctls to write.
     ++ lib.optional (
       builtins.match "(.*)-d /proc/sys/net/ipv6(.*)disable_ipv6=1(.*)"
@@ -216,17 +231,29 @@ let
         or null != "/run/netns/m14"
       || !builtins.elem "vpn-confinement-netns@m14.service" config.systemd.services.wireguard-wg-m15.bindsTo
     ) "m15 does not pin and bind its WireGuard socket in namespace m14"
+    # nixpkgs calls the host's namespace "init"; no path has that name.
+    ++ lib.optional (
+      config.systemd.services."vpn-confinement-endpoint-pinning@m12".serviceConfig ? NetworkNamespacePath
+    ) "m12 does not pin its WireGuard socket in the host's namespace"
     # restrictBind allows exactly the declared ingress ports.
     ++ lib.concatMap (
       spec:
       let
         unit = config.systemd.services."svc-${spec.name}".serviceConfig;
         sorted = list: lib.sort lib.lessThan (lib.unique list);
-        declared = [
-          "tcp:51413"
-          "tcp:8080"
-          "udp:51413"
-        ];
+        declared = sorted (
+          lib.concatMap
+            (
+              protocol:
+              map (port: "${protocol}:${toString port}") (
+                spec.ns.publishToHost.${protocol} ++ spec.ns.ingress.fromTunnel.${protocol}
+              )
+            )
+            [
+              "tcp"
+              "udp"
+            ]
+        );
       in
       lib.optional (
         spec.publish
@@ -257,11 +284,18 @@ in
           egress
           ;
         dnsServers = ns.dns.servers;
-        publishToHost = ns.publishToHost.tcp;
-        fromTunnel = ns.ingress.fromTunnel;
+        publishToHost = { inherit (ns.publishToHost) tcp udp; };
+        inherit (ns.ingress) fromTunnel;
         inherit (ns.derived.hostLink) nsInterface hostInterface;
         hostAddress = ns.derived.hostLink.hostAddressIPv4;
-        unitText = textOf netns;
+        # The script names the policy by its place under /etc.
+        unitText =
+          let
+            etc = "vpn-confinement/${spec.name}/policy.nft";
+          in
+          map (builtins.replaceStrings [ "/etc/${etc}" ] [ "${config.environment.etc.${etc}.source}" ]) (
+            textOf netns
+          );
       }
     ) namespaces;
 }

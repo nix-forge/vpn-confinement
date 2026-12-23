@@ -10,7 +10,7 @@ _: {
       eval = import (pkgs.path + "/nixos/lib/eval-config.nix") {
         inherit system pkgs;
         modules = [
-          ../modules/default.nix
+          ../modules
           { system.stateVersion = lib.trivial.release; }
         ];
       };

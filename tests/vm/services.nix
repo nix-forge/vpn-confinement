@@ -1,8 +1,9 @@
 # Service-side behavior on one machine: what a confined service can see and
-# do, socket activation and host publishing, the doctor, and the examples. The WireGuard server runs on the same VM (loopback-peer.nix).
+# do, socket activation and host publishing, the doctor, and the examples.
+# The WireGuard server runs on the same VM (loopback-peer.nix).
 { lib, ... }:
 let
-  common = import ./common.nix;
+  common = import ../common.nix;
   inherit (common) tunnel;
   peer = key: _interface: {
     privateKeyFile = "/etc/wg-test/${key}.key";
@@ -21,6 +22,7 @@ in
   nodes.machine =
     { pkgs, ... }:
     let
+      probeCommand = lib.getExe' (pkgs.callPackage ../tools/package.nix { }) "probe";
       probe = namespace: executable: extra: {
         wantedBy = [ "multi-user.target" ];
         vpn = {
@@ -30,7 +32,7 @@ in
         // extra;
         serviceConfig = {
           StateDirectory = "%N";
-          ExecStart = "${executable} ${./probe.py} /var/lib/%N ${tunnel.server4}\n";
+          ExecStart = "${executable} /var/lib/%N ${tunnel.server4}\n";
         };
       };
     in
@@ -78,22 +80,22 @@ in
 
       systemd.services = {
         # Quoted executables pass enforced command verification.
-        probe = lib.recursiveUpdate (probe "apps" "'${pkgs.python3}/bin/python3'" {
-          hardeningProfile = "strict";
-        }) { serviceConfig.DynamicUser = true; };
+        probe = lib.recursiveUpdate (probe "apps" "'${probeCommand}'" { hardeningProfile = "strict"; }) {
+          serviceConfig.DynamicUser = true;
+        };
         # Readiness goes through the service manager's notify socket.
-        probe-baseline = lib.recursiveUpdate (probe "apps" "\"${pkgs.python3}/bin/python3\"" { }) {
+        probe-baseline = lib.recursiveUpdate (probe "apps" "\"${probeCommand}\"" { }) {
           serviceConfig = {
             DynamicUser = true;
             Type = "notify";
           };
         };
         # The documented root exception still cannot reach the service manager.
-        probe-root = lib.recursiveUpdate (probe "rooty" "${pkgs.python3}/bin/python3" {
-          allowRoot = true;
-        }) { serviceConfig.User = "root"; };
+        probe-root = lib.recursiveUpdate (probe "rooty" probeCommand { allowRoot = true; }) {
+          serviceConfig.User = "root";
+        };
         # A login user (a warning in balanced) whose user manager runs on the host.
-        probe-login = lib.recursiveUpdate (probe "rooty" "${pkgs.python3}/bin/python3" { }) {
+        probe-login = lib.recursiveUpdate (probe "rooty" probeCommand { }) {
           requires = [ "user@1000.service" ];
           after = [ "user@1000.service" ];
           serviceConfig.User = "alice";
@@ -105,29 +107,23 @@ in
           };
           serviceConfig = {
             DynamicUser = true;
-            ExecStart = "${pkgs.python3}/bin/python3 ${pkgs.writeText "echo.py" ''
-              import socket
-              listener = socket.socket(fileno=3)
-              while True:
-                  conn, _ = listener.accept()
-                  conn.sendall(b"namespace-listener\n")
-                  conn.close()
-            ''}";
+            # Accepts on the listening socket that systemd passes as fd 3.
+            ExecStart = "${lib.getExe pkgs.socat} ACCEPT-FD:3,fork EXEC:'${lib.getExe' pkgs.coreutils "echo"} namespace-listener'";
           };
         };
         # The examples rely on the default namespace; this VM has four.
         transmission.vpn.namespace = "downloads";
         qbittorrent.vpn.namespace = "torrents";
-        # Keys and RPC credentials for the examples.
+        # Provider files and RPC credentials for the examples.
         example-secrets = {
           before = [
-            "wireguard-wg-downloads.service"
-            "wireguard-wg-torrents.service"
+            "vpn-confinement-config-file@downloads.service"
+            "vpn-confinement-config-file@torrents.service"
             "transmission.service"
           ];
           requiredBy = [
-            "wireguard-wg-downloads.service"
-            "wireguard-wg-torrents.service"
+            "vpn-confinement-config-file@downloads.service"
+            "vpn-confinement-config-file@torrents.service"
             "transmission.service"
           ];
           serviceConfig = {
@@ -136,11 +132,21 @@ in
           };
           script = ''
             umask 077
-            mkdir -p /var/lib/vpn-confinement/secrets
-            ${pkgs.wireguard-tools}/bin/wg genkey > /var/lib/vpn-confinement/secrets/vpn-downloads.key
-            ${pkgs.wireguard-tools}/bin/wg genkey > /var/lib/vpn-confinement/secrets/vpn-torrents.key
+            mkdir -p /var/lib/vpn-confinement
+            for name in downloads torrents; do
+              cat > "/var/lib/vpn-confinement/$name.conf" <<CONFIG
+            [Interface]
+            PrivateKey = $(${lib.getExe pkgs.wireguard-tools} genkey)
+            Address = 10.0.0.2/32
+            DNS = ${tunnel.server4}
+            [Peer]
+            PublicKey = ${common.keys.server.public}
+            AllowedIPs = 0.0.0.0/0, ::/0
+            Endpoint = 192.0.2.1:51820
+            CONFIG
+            done
             printf '%s' '{"rpc-username":"test-user","rpc-password":"test-password"}' \
-              > /var/lib/vpn-confinement/secrets/transmission-rpc.json
+              > /var/lib/vpn-confinement/transmission-rpc.json
           '';
         };
       };
@@ -260,22 +266,39 @@ in
           machine.succeed("nc -w 3 ${apps.nsAddressIPv4} 18080 | grep -q namespace-listener")
           assert attached("echo", "apps")
 
+      with subtest("vpn-confinement-run confines one command like a service"):
+          run = "vpn-confinement-run apps"
+          machine.succeed(f"{run} grep -q 'CapEff:.0000000000000000' /proc/self/status")
+          assert machine.succeed(f"{run} id -u").strip() != "0"
+          machine.fail(f"{run} test -e /run/dbus/system_bus_socket")
+          # Exit status, arguments and standard input arrive unchanged.
+          assert machine.execute(f"{run} sh -c 'exit 7'")[0] == 7
+          assert machine.succeed(f"printf in | {run} sh -c 'cat; printf \"%s|\" \"$@\"' - 'a b' '$HOME' '%n'") == "ina b|$HOME|%n|"
+          status, output = machine.execute("vpn-confinement-run other true 2>&1")
+          assert status == 2 and "choose one of: apps, downloads, rooty, torrents" in output, output
+          # Starts a stopped tunnel, and waits for its routes.
+          machine.succeed("systemctl stop wireguard-wg-apps vpn-confinement-endpoint-pinning@apps vpn-confinement-netns@apps")
+          machine.succeed(f"{run} grep -q wg-apps /proc/net/route")
+          machine.succeed("systemctl is-active wireguard-wg-apps.service")
+          # The services stopped with the tunnel, socat with an error status.
+          machine.succeed("systemctl reset-failed echo; systemctl start probe probe-baseline echo.socket")
+          machine.wait_until_succeeds("vpn-confinement-doctor apps", timeout=60)
+
       with subtest("the doctor reports health and detects tampering"):
           healthy = doctor("apps")
           assert not healthy["problems"] and healthy["firewall"] == "match", healthy
           assert healthy["services"]["probe"]["processAttached"], healthy
           machine.succeed("ip netns exec apps nft insert rule inet vpnc output accept")
-          machine.fail("vpn-confinement-doctor apps")
+          assert [p["code"] for p in doctor("apps")["problems"]] == ["firewall"]
           machine.succeed("systemctl restart wireguard-wg-apps.service")
           # Healthy again once every wanted service in the namespace is back.
           machine.wait_until_succeeds("vpn-confinement-doctor apps", timeout=60)
           machine.succeed("ip netns exec apps wg set wg-apps peer ${common.keys.server.public} remove")
-          machine.fail("vpn-confinement-doctor apps")
+          assert "peers" in [p["code"] for p in doctor("apps")["problems"]]
           machine.succeed("systemctl restart wireguard-wg-apps.service")
 
-      with subtest("the Transmission example serves its RPC through nginx"):
+      with subtest("the Transmission example serves its RPC on localhost"):
           machine.wait_for_unit("transmission.service")
-          machine.wait_for_unit("nginx.service")
           rpc = "http://127.0.0.1:9091/transmission/rpc"
           machine.wait_until_succeeds(f"curl -s -o /dev/null -w '%{{http_code}}' {rpc} | grep -qx 401")
           machine.succeed(f"curl -s -u test-user:test-password -D /tmp/headers {rpc} >/dev/null")
@@ -295,8 +318,8 @@ in
           machine.wait_for_unit("transmission.service")
           machine.wait_until_succeeds(f"curl -s -o /dev/null -w '%{{http_code}}' {rpc} | grep -qx 401")
 
-      with subtest("the qBittorrent example accepts browser logins through nginx"):
-          ui = "http://127.0.0.1:8085"
+      with subtest("the qBittorrent example accepts browser logins on localhost"):
+          ui = "http://localhost:8085"
           machine.wait_until_succeeds(f"curl -sf -o /dev/null {ui}/")
           password = machine.succeed("journalctl -u qbittorrent -o cat | grep -o 'session: .*' | cut -c10-").strip()
           # A browser sends Origin; qBittorrent compares it with Host.

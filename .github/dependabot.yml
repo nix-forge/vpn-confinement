@@ -47,6 +47,30 @@ updates:
       docs-minor-and-patch:
         patterns:
           - "*"
+  - package-ecosystem: cargo
+    directories:
+      - "/packages/config-file"
+      - "/packages/doctor"
+      - "/packages/doctor/fuzz"
+      - "/tests/tools"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:45"
+      timezone: America/Los_Angeles
+    open-pull-requests-limit: 1
+    rebase-strategy: auto
+    labels:
+      - dependencies
+      - rust
+    commit-message:
+      prefix: build(deps)
+      include: scope
+    groups:
+      # One change for all the lock files, which share most crates.
+      crates:
+        patterns:
+          - "*"
   - package-ecosystem: nix
     directories:
       - "/"

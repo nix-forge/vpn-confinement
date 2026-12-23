@@ -6,15 +6,21 @@
       in
       pkgs.mkShellNoCC {
         inherit shellHook;
+        env.RUST_SRC_PATH = pkgs.rustPlatform.rustLibSrc;
         packages =
           enabledPackages
           ++ [ config.pre-commit.settings.package ]
           ++ (with pkgs; [
-            nh
-            just
             nixd
             bun
             bashInteractive
+
+            cargo
+            clippy
+            rust-analyzer
+            rustc
+            rustfmt
+            stdenv.cc
           ]);
       };
   };

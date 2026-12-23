@@ -33,7 +33,7 @@ body:
     id: nixos-version
     attributes:
       label: NixOS version
-      placeholder: "26.05 / unstable / commit"
+      placeholder: "26.11 / unstable / commit"
     validations:
       required: true
   - type: input

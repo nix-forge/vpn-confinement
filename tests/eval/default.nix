@@ -96,8 +96,8 @@ let
       lib
       mkNamespace
       mkService
+      names
       ;
-    vpnLib = import (module + "/vpn-confinement/lib.nix") { inherit lib; };
   };
   policy = import ./policy.nix { inherit lib mkNamespace mkService; };
 
@@ -184,7 +184,19 @@ let
           } assertions or warnings threw during evaluation"
       ++ map (check: "${batchName}: ${check}") ((batch.check or (_: [ ])) config);
 
-  policyConfig = evalConfig policy.batch.modules;
+  # The Nix side writes what the Rust programs and nft read. These hold the
+  # two together: a provider file next to the policy matrix, rendered below.
+  fromFile = {
+    name = "from-file";
+    module.services.vpnConfinement.namespaces.from-file = {
+      wireguard = {
+        interface = "wg-file";
+        configFile = "/run/keys/provider.conf";
+      };
+      ipv6.mode = "tunnel";
+    };
+  };
+  policyConfig = evalConfig (policy.batch.modules ++ [ fromFile.module ]);
   results =
     import ./pure.nix {
       inherit lib;
@@ -202,43 +214,74 @@ let
       )
     );
 
-  policyManifest = pkgs.writeText "vpn-confinement-policy-matrix.json" (
-    builtins.toJSON (policy.manifest policyConfig)
+  policyManifest = pkgs.writers.writeJSON "vpn-confinement-policy-matrix.json" (
+    policy.manifest policyConfig
   );
+  failures = pkgs.writeText "vpn-confinement-eval-failures" (
+    lib.concatLines (map (failure: "FAIL: ${failure}") results)
+  );
+  tools = pkgs.callPackage ../tools/package.nix { };
 
   doctor =
     lib.findFirst (package: lib.getName package == "vpn-confinement-doctor")
       (throw "The enabled module must install vpn-confinement-doctor")
       policyConfig.environment.systemPackages;
+
+  names = import (module + "/vpn-confinement/names.nix") { inherit lib; };
+  render =
+    policyConfig.systemd.services.${names.configFileUnit fromFile.name}.serviceConfig.ExecStart;
+  policyFile = policyConfig.environment.etc.${names.policyFile fromFile.name}.source;
+  loadPinning = policyConfig.systemd.services.${names.endpointPinningUnit fromFile.name}.script;
+  common = import ../common.nix;
+  providerFile = pkgs.writeText "provider.conf" ''
+    ${common.providerFile "192.0.2.1"}
+    [Peer]
+    PublicKey = ${common.keys.b.public}
+    AllowedIPs = 2001:db8:1::/64
+    Endpoint = [2001:db8::1]:51820
+  '';
 in
 pkgs.runCommand "vpn-confinement-eval"
   {
     nativeBuildInputs = [
       pkgs.nftables
-      pkgs.python3
       pkgs.util-linux
+      tools
     ];
-    failures = builtins.toJSON results;
-    passAsFile = [ "failures" ];
   }
   ''
     status=0
-    python3 - "$failuresPath" <<'PY' || status=1
-    import json, sys
-    failures = json.load(open(sys.argv[1]))
-    for failure in failures:
-        print("FAIL:", failure)
-    print(f"evaluation cases: {len(failures)} failures")
-    sys.exit(1 if failures else 0)
-    PY
+    cat ${failures}
+    echo "evaluation cases: ${toString (length results)} failures"
+    [ ! -s ${failures} ] || status=1
 
     # Firewall invariants over the option matrix, read back from the kernel
     # in a throwaway user and network namespace.
-    unshare --user --map-root-user --net python3 ${./check_policy.py} ${policyManifest} || status=1
+    unshare --user --map-root-user --net check-policy ${policyManifest} || status=1
 
-    # The installed diagnostics command must run. replaceVarsWith already
-    # fails the build on any unsubstituted placeholder.
-    ${lib.getExe doctor} --help | grep -q usage: || status=1
+    # The doctor reads the manifest that doctor.nix writes: 2 would mean that
+    # it does not, and 1 that no namespace is up.
+    code=0
+    unshare --user --map-root-user --net ${lib.getExe doctor} --json >/dev/null || code=$?
+    [ "$code" = 1 ] || { echo "FAIL: the doctor exits with $code"; status=1; }
+
+    # A provider file, rendered with the settings that config-file.nix writes,
+    # completes the firewall and the pinning table that nftables.nix writes.
+    # Only the runtime directory moves, since nothing may write to /run here.
+    mkdir -p credentials run/${fromFile.name}
+    cp ${providerFile} credentials/config
+    moved() { sed "s|/run/vpn-confinement|$PWD/run|g" "$1" > "$2"; }
+    read -r program command settings <<< ${lib.escapeShellArg render}
+    moved "$settings" settings.json
+    CREDENTIALS_DIRECTORY=$PWD/credentials "$program" "$command" settings.json || status=1
+    pinning=$(grep -o '/nix/store/[^ ]*-endpoint-pinning.nft' <<< ${lib.escapeShellArg loadPinning})
+    moved ${policyFile} policy.nft
+    moved "$pinning" pinning.nft
+    unshare --user --map-root-user --net sh -c \
+      'nft -f policy.nft && nft -f pinning.nft && nft list ruleset' > ruleset || status=1
+    for element in 10.100.0.1 fd00:100::1 '192.0.2.1 . 51820' '2001:db8::1 . 51820'; do
+      grep -qF "elements = { $element }" ruleset || { echo "FAIL: no $element in"; cat ruleset; status=1; }
+    done
 
     [ "$status" = 0 ] && touch "$out"
     exit "$status"

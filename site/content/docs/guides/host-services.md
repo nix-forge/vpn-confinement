@@ -18,21 +18,20 @@ send indexers to Sonarr on the host:
 
 ```nix
 services.vpnConfinement.namespaces.vpn = {
-  publishToHost.tcp = [ 9696 ]; # the host reaches Prowlarr
+  publishToLocalhost.tcp = [ 9696 ]; # the host reaches Prowlarr
   connectToHost.tcp = [ 8989 ]; # Prowlarr reaches Sonarr
 };
 systemd.services.prowlarr.vpn.enable = true;
 ```
 
 - In Prowlarr, add Sonarr as `http://127.0.0.1:8989`.
-- In Sonarr, add Prowlarr as `http://<namespace address>:9696`. The doctor
-  prints the address.
+- In Sonarr, add Prowlarr as `http://127.0.0.1:9696`.
 
 The host service sees these connections come from `127.0.0.1`. If it skips the
 login for local clients, it skips it here too, so keep authentication on.
 
-A port cannot be in `connectToHost` and also in `publishToHost` or
-`ingress.fromTunnel` of the same namespace.
+A port cannot be in `connectToHost` and also be a published or
+`ingress.fromTunnel` TCP port of the same namespace.
 
 ## Use a Unix socket
 

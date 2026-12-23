@@ -7,7 +7,7 @@
 {
   pkgs,
   lib,
-  vpnLib,
+  names,
   mkNamespace,
   mkService,
 }:
@@ -427,6 +427,13 @@ in
           ns = lib.recursiveUpdate highAssurance { egress.mode = "allowAllTunnel"; };
           expect = [ "egress.mode" ];
         };
+        ha-config-file = {
+          ns = lib.recursiveUpdate highAssurance { wireguard.configFile = "/run/keys/provider.conf"; };
+          expect = [
+            "rejects wireguard.configFile"
+            "configFile already defines the tunnel"
+          ];
+        };
         ha-connect-dns = {
           ns = highAssurance // {
             connectToHost.tcp = [ 853 ];
@@ -544,7 +551,13 @@ in
         units.module-default.serviceConfig.ProtectHome != "tmpfs"
       ) "a service module's mkDefault does not win over the confinement baseline"
       ++ lib.optional (
-        !builtins.elem "wireguard-wg0.target" units.plain.after
+        let
+          needed = [
+            "wireguard-wg0.target"
+          ]
+          ++ builtins.filter (lib.hasInfix "-peer-") config.systemd.targets.wireguard-wg0.wants;
+        in
+        lib.length needed < 2 || lib.subtractLists units.plain.after needed != [ ]
       ) "a confined service is not ordered after its WireGuard peers"
       ++ lib.optional (
         map (name: units.${name}.serviceConfig.PrivatePIDs) [
@@ -563,15 +576,15 @@ in
         lib.optional
           (
             let
-              socket = config.systemd.sockets."vpn-confinement-host@connect-9000".socketConfig;
-              proxy = units."vpn-confinement-host@connect-9000".serviceConfig;
+              socket = config.systemd.sockets."vpn-confinement-connect-host@connect-9000".socketConfig;
+              proxy = units."vpn-confinement-connect-host@connect-9000".serviceConfig;
             in
             socket.ListenStream != "127.0.0.1:9000"
             || socket.NetworkNamespacePath != "/run/netns/connect"
             || proxy.IPAddressDeny != "any"
             || proxy ? NetworkNamespacePath
-            || !lib.hasPrefix "vpnc-host-" proxy.User
-            || proxy.User == units."vpn-confinement-host@connect-9001".serviceConfig.User
+            || !lib.hasPrefix "vpnc-proxy-" proxy.User
+            || proxy.User == units."vpn-confinement-connect-host@connect-9001".serviceConfig.User
             || proxy.TemporaryFileSystem != [ "/run:ro" ]
             || builtins.elem "-/run/dbus" proxy.BindReadOnlyPaths
           )
@@ -1033,7 +1046,7 @@ in
           wg.fwMark = "999";
           expect = [ "fwMark" ];
         };
-        pin-unmanaged-birthplace = {
+        pin-unmanaged-socket-namespace = {
           ns.wireguard = {
             endpointPinning.enable = true;
             socketNamespace = "uplink";
@@ -1093,6 +1106,41 @@ in
           };
           expect = [ "connectToHost.tcp ports 8080 are also listeners" ];
         };
+        # connectToHost listens on TCP only, so the same UDP port is free.
+        connect-udp.ns = {
+          connectToHost.tcp = [ 8080 ];
+          publishToHost.udp = [ 8080 ];
+        };
+        connect-clash-published = {
+          ns = {
+            connectToHost.tcp = [ 8081 ];
+            publishToLocalhost.tcp = [
+              {
+                port = 8081;
+                hostPort = 18081;
+              }
+            ];
+          };
+          expect = [ "connectToHost.tcp ports 8081 are also listeners" ];
+        };
+        # A repeated port is one listener; a second host port is another.
+        published.ns = {
+          publishToLocalhost.tcp = [
+            18090
+            18090
+          ];
+          publishToLan.tcp = [
+            {
+              port = 18090;
+              hostPort = 18091;
+            }
+          ];
+        };
+        # The file and Nix settings for the same tunnel.
+        config-file-and-interface = {
+          ns.wireguard.configFile = "/run/keys/provider.conf";
+          expect = [ "configFile already defines the tunnel" ];
+        };
       };
   };
 
@@ -1133,7 +1181,7 @@ in
       })
       (mkNamespace {
         name = "second";
-        interface = vpnLib.hostLinkInterfaceName "host" "first";
+        interface = names.hostLinkInterface "host" "first";
       })
     ];
     cases.collision = {
@@ -1186,6 +1234,55 @@ in
     cases.shorthand = {
       anchor = "services.vpnConfinement.namespaces.vpnapps";
       noWarn = [ "" ];
+    };
+  };
+
+  # The provider's file alone is a complete tunnel, without warnings.
+  config-file = {
+    modules = [
+      { services.vpnConfinement.namespaces.vpnapps.wireguard.configFile = "/run/keys/provider.conf"; }
+      (mkService "probe" { })
+    ];
+    check =
+      config:
+      let
+        inherit (config.systemd) services;
+      in
+      lib.optional (
+        config.networking.wireguard.interfaces != { }
+      ) "configFile also defines a networking.wireguard interface"
+      ++ lib.optional (
+        !lib.elem "vpn-confinement-config-file@vpnapps.service"
+          services."vpn-confinement-netns@vpnapps".bindsTo
+      ) "the firewall loads before the resolvers it includes are written"
+      ++ lib.optional (lib.elem "network-online.target" services.wireguard-wg0.after) "the tunnel waits for the network"
+      # As for a tunnel that nixpkgs defines.
+      ++ lib.optional (
+        !lib.elem "wireguard-wg0.target" services.probe.after || !config.systemd.targets ? wireguard-wg0
+      ) "a confined service is not ordered after the target of its tunnel";
+    cases.alone = {
+      anchor = "services.vpnConfinement.namespaces.vpnapps";
+      noWarn = [ "" ];
+    };
+  };
+
+  # Two services cannot share one port of the host.
+  host-port-collision = {
+    modules = [
+      (mkNamespace {
+        name = "first";
+        interface = "wg-first";
+        ns.publishToLocalhost.tcp = [ 8080 ];
+      })
+      (mkNamespace {
+        name = "second";
+        interface = "wg-second";
+        ns.publishToLan.tcp = [ 8080 ];
+      })
+    ];
+    cases.collision = {
+      anchor = "";
+      expect = [ "Host ports in publishToLocalhost.tcp and publishToLan.tcp" ];
     };
   };
 

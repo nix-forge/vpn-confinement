@@ -1,7 +1,8 @@
 # OpenSSF baseline policy
 
 This repository uses the [OSPS Baseline](https://baseline.openssf.org/versions/2026-08-28)
-version 2026.08.28 as its security policy reference. The policy covers the NixOS modules, scripts, examples,
+version 2026.08.28 as its security policy reference. The policy
+covers the NixOS modules, Rust programs, examples,
 documentation site, CI, and source history.
 
 ## Current assessed status
@@ -46,6 +47,7 @@ Use the commands in [CONTRIBUTING.md](../CONTRIBUTING.md):
 
     nix fmt
     nix flake check --show-trace --system x86_64-linux
+    bash site/scripts/generate-options.sh x86_64-linux
     bun install --cwd site --frozen-lockfile
     bun run --cwd site build
 
@@ -55,7 +57,7 @@ or plaintext credentials.
 
 ## Release and dependency controls
 
-Flake inputs, the Bun lockfile, and generated option documentation are reviewed
+Flake inputs, the Cargo and Bun lockfiles, and generated option documentation are reviewed
 with their security and compatibility impact. Dependency review blocks new
 low-or-higher severity vulnerabilities. CodeQL and SCA findings must be fixed
 before a future release unless a reviewed suppression records why the finding
@@ -86,7 +88,7 @@ records reviewed non-affectability statements. Support rules are in
 | --- | --- |
 | Least-privilege CI and trusted inputs | Empty default permissions, job scopes, pinned actions, quoted inputs, and no fork secrets |
 | Releases and change logs | This release policy and the documentation site |
-| Dependencies | flake.lock, site/bun.lock, dependency review, and CodeQL |
+| Dependencies | flake.lock, Cargo.lock files, site/bun.lock, dependency review, and CodeQL |
 | Build and test instructions | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 | Governance | [GOVERNANCE.md](../GOVERNANCE.md) |
 | Contributor legal agreement | [DCO](../DCO) and .github/workflows/dco.yml |

@@ -17,12 +17,16 @@ let
     types
     ;
   cfg = config.services.vpnConfinement;
-  vpnLib = import ./lib.nix { inherit lib; };
+  names = import ./names.nix { inherit lib; };
+  confinedSandbox = import ./sandbox.nix {
+    inherit lib pkgs;
+    systemd = config.systemd.package;
+  };
   vpnTypes = import ./types.nix { inherit lib; };
   audit = import ./service-audit.nix { inherit lib; };
   services = lib.attrValues config.systemd.services;
+  inherit (config.systemd) targets;
   users = lib.attrValues config.users.users;
-  nssSystemd = vpnLib.nssSystemd pkgs config.systemd.package;
 
   # Options and dependencies shared by services and sockets.
   attachment =
@@ -31,7 +35,7 @@ let
     let
       name = config.vpn.namespace;
       ns = cfg.namespaces.${toString name} or null;
-      wireguard = "wireguard-${ns.wireguard.interface}";
+      wireguard = names.wireguardUnit ns;
     in
     {
       options.vpn = {
@@ -45,16 +49,16 @@ let
       };
       config = mkIf (cfg.enable && config.vpn.enable && name != null) (mkMerge [
         {
-          after = [ "vpn-confinement-netns@${name}.service" ];
-          bindsTo = [ "vpn-confinement-netns@${name}.service" ];
+          after = [ "${names.netnsUnit name}.service" ];
+          bindsTo = [ "${names.netnsUnit name}.service" ];
         }
         (mkIf (ns != null) {
           after = [ "${wireguard}.service" ];
           bindsTo = [ "${wireguard}.service" ];
         })
-        # Peers and their routes are set by separate units that the nixpkgs
-        # target collects. Sockets must not wait for them (see below).
-        (mkIf (ns != null && kind == "service") { after = [ "${wireguard}.target" ]; })
+        # Not before the peers and their routes are set. Sockets must not wait
+        # for them (see below).
+        (mkIf (ns != null && kind == "service") { after = names.tunnelReady targets ns; })
       ]);
     };
 
@@ -109,23 +113,10 @@ let
     let
       name = config.vpn.namespace;
       ns = cfg.namespaces.${toString name} or null;
-      resolvConf = vpnLib.resolvConf pkgs name ns.dns;
-      nsswitchConf = pkgs.writeText "vpn-confinement-nsswitch.conf" vpnLib.nsswitchConf;
-      # systemd-resolved replaces its files by rename, which would detach a
-      # bind mount on them. The private /run keeps the namespace files in
-      # place, also where /etc/resolv.conf links into it.
-      ipc = vpnLib.ipcSandbox ns.dns.allowHostResolverIPC;
-      sandbox = ipc // {
-        BindReadOnlyPaths =
-          ipc.BindReadOnlyPaths
-          ++ map (target: "${resolvConf}:${target}") [
-            "/etc/resolv.conf"
-            "/run/systemd/resolve/stub-resolv.conf"
-            "/run/systemd/resolve/resolv.conf"
-          ]
-          ++ [ "${nsswitchConf}:/etc/nsswitch.conf" ]
-          # No "-": a missing path fails the start instead of hiding it.
-          ++ config.vpn.hostRuntimePaths;
+      shared = confinedSandbox.mounts name ns;
+      sandbox = shared // {
+        # No "-": a missing path fails the start instead of hiding it.
+        BindReadOnlyPaths = shared.BindReadOnlyPaths ++ config.vpn.hostRuntimePaths;
       };
       active = cfg.enable && config.vpn.enable && name != null;
       # Raw definitions: reading a merged serviceConfig here would recurse.
@@ -145,8 +136,11 @@ let
         && !builtins.any (
           unit: unit.name != config.name && lib.elem implicitUser unit.vpn.accountNames
         ) services;
-      bindTcp = ns.publishToHost.tcp ++ ns.ingress.fromTunnel.tcp;
-      bindUdp = ns.ingress.fromTunnel.udp;
+      bindTcp =
+        ns.publishToHost.tcp
+        ++ map (entry: entry.port) (ns.publishToLocalhost.tcp ++ ns.publishToLan.tcp)
+        ++ ns.ingress.fromTunnel.tcp;
+      bindUdp = ns.publishToHost.udp ++ ns.ingress.fromTunnel.udp;
     in
     {
       options.vpn = {
@@ -181,9 +175,12 @@ let
         restrictBind = mkOption {
           type = types.bool;
           default = false;
-          description = "Allow listeners only on the namespace's declared ingress ports.";
+          description = ''
+            Allow listeners only on ports in publishToHost, publishToLocalhost,
+            publishToLan and ingress.fromTunnel.
+          '';
         };
-        # Deprecated; assertions.nix warns about it.
+        # Deprecated; assertions/unit.nix warns about it.
         extraAddressFamilies = mkOption {
           type = types.listOf vpnTypes.addressFamily;
           default = [ ];
@@ -202,18 +199,15 @@ let
           readOnly = true;
           description = "Sandbox entries the module adds to serviceConfig. Validated namespaces require them in the final value.";
         };
-        allowRoot = exception "Allow this service to run as root. A root process can leave confinement through root-owned host files and IPC.";
-        allowUnsafeCapabilities = exception "Allow capabilities other than CAP_NET_BIND_SERVICE, or noncanonical capability syntax, in highAssurance.";
-        allowPrivilegedCommands = exception "Acknowledge privileged Exec prefixes (+, !, !!) or unverifiable executable syntax: permits them in highAssurance and silences the balanced warning.";
-        allowHostSockets = exception "Allow activation or inherited sockets that are not confined to this namespace in highAssurance.";
-        # Renamed; assertions.nix warns about it.
+        # Renamed; assertions/unit.nix warns about it.
         allowRootInHighAssurance = mkOption {
           type = types.bool;
           default = false;
           visible = false;
           description = "Renamed to vpn.allowRoot.";
         };
-      };
+      }
+      // lib.mapAttrs (_: exception) audit.exceptionFlags;
 
       config = mkMerge [
         {
@@ -226,13 +220,13 @@ let
           {
             vpn.allowRoot = mkIf config.vpn.allowRootInHighAssurance true;
             serviceConfig = baseline // {
-              NetworkNamespacePath = mkDefault "/run/netns/${name}";
+              NetworkNamespacePath = mkDefault (names.netnsPath name);
               # Hides host processes of the same user, whose /proc/<pid>/root
               # and /proc/<pid>/net bypass the sandbox and the namespace. The
               # main process becomes PID 1 and ignores signals it has no
               # handler for, so a stop may wait for TimeoutStopSec. Unneeded
               # for a unique UID; Type=forking daemons die with their PID 1.
-              # assertions.nix checks the result against every other unit.
+              # assertions/unit.nix checks the result against every other unit.
               PrivatePIDs = lib.mkOverride 1200 (!uniqueUid && !lib.elem "forking" (defined "Type"));
             };
           }
@@ -241,15 +235,10 @@ let
               # Normal priority: a list the service sets itself is merged in, so
               # the audit sees and checks the union.
               RestrictAddressFamilies = lib.unique (
-                [
-                  "AF_UNIX"
-                  "AF_INET"
-                ]
-                ++ optionals (ns.ipv6.mode == "tunnel") [ "AF_INET6" ]
-                ++ config.vpn.extraAddressFamilies
+                confinedSandbox.addressFamilies ns ++ config.vpn.extraAddressFamilies
               );
             };
-            environment.LD_LIBRARY_PATH = mkDefault "${nssSystemd}/lib";
+            environment.LD_LIBRARY_PATH = mkDefault confinedSandbox.libraryPath;
           })
           (mkIf (ns != null && config.vpn.restrictBind) {
             serviceConfig = {
@@ -271,7 +260,7 @@ let
       unitConfig.DefaultDependencies = false;
       before = [ "shutdown.target" ];
       conflicts = [ "shutdown.target" ];
-      socketConfig.NetworkNamespacePath = mkDefault "/run/netns/${config.vpn.namespace}";
+      socketConfig.NetworkNamespacePath = mkDefault (names.netnsPath config.vpn.namespace);
     };
   };
 in

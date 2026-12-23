@@ -6,118 +6,145 @@
 }:
 let
   cfg = config.services.vpnConfinement;
-  policies = import ./nftables.nix { inherit lib pkgs; };
-  vpnLib = import ./lib.nix { inherit lib; };
+  names = import ./names.nix { inherit lib; };
+  rulesets = import ./nftables.nix { inherit lib pkgs; };
+  sandbox = import ./sandbox.nix {
+    inherit lib pkgs;
+    systemd = config.systemd.package;
+  };
   audit = import ./service-audit.nix { inherit lib; };
   namespaces = lib.filterAttrs (_: ns: ns.enable) cfg.namespaces;
   members =
     name: units: lib.filterAttrs (_: unit: unit.vpn.enable && unit.vpn.namespace == name) units;
-  manifest = pkgs.writeText "vpn-confinement-diagnostics.json" (
-    builtins.toJSON {
-      namespaces = lib.mapAttrs (
-        name: ns:
-        let
-          iface = ns.wireguard.interface;
-          wg = config.networking.wireguard.interfaces.${iface} or { };
-          pinning = ns.wireguard.endpointPinning;
-          hostLink = ns.derived.hostLink;
-          services = members name config.systemd.services;
-        in
-        {
-          interface = iface;
-          # Kernel link kind; nixpkgs also supports amneziawg interfaces.
-          interfaceKind = wg.type or "wireguard";
-          # Null when the host link is off.
-          hostLinkInterface = hostLink.nsInterface;
-          inherit (ns) securityProfile servicePolicy;
-          dns = ns.dns.mode;
-          ipv6 = ns.ipv6.mode;
-          host = {
-            inherit (hostLink) hostAddressIPv4 nsAddressIPv4;
-            interface = hostLink.hostInterface;
-            # Host-namespace table that drops forwarded traffic on the host link.
-            forwardTable = if hostLink.enable then vpnLib.hostLinkTableName name else null;
-          };
-          publishedPorts = lib.unique ns.publishToHost.tcp;
-          # The rulesets the module loads; the doctor compares live tables with them.
-          tables = {
-            namespace = "${(policies.namespace name ns).file}";
-            endpoint = if pinning.enable then "${(policies.endpoint name ns wg).file}" else null;
-            hostLink = if hostLink.enable then "${(policies.hostLink name ns).file}" else null;
-          };
-          endpointTable = vpnLib.endpointTableName name;
-          socketNamespace = ns.wireguard.socketNamespace;
-          # Paths only: the doctor checks owner and mode and never opens them.
-          keyFiles = builtins.filter (path: path != null) (
-            [ (wg.privateKeyFile or null) ] ++ map (peer: peer.presharedKeyFile or null) (wg.peers or [ ])
-          );
-          inherit (ns.wireguard) allowInsecureKeyMaterial;
-          peers = map (peer: {
-            keyHash = builtins.hashString "sha256" peer.publicKey;
-            inherit (peer) allowedIPs;
-          }) (wg.peers or [ ]);
-          services = lib.attrNames services;
-          # Every confined service must see this file as /etc/resolv.conf.
-          resolvConf = "${vpnLib.resolvConf pkgs name ns.dns}";
-          sockets = lib.attrNames (members name config.systemd.sockets);
-          # Other sockets that listen in the namespace, such as connectToHost.
-          helperSockets = lib.attrNames (
-            lib.filterAttrs (
-              _: unit: !unit.vpn.enable && unit.socketConfig.NetworkNamespacePath or null == "/run/netns/${name}"
-            ) config.systemd.sockets
-          );
-          # Acknowledged weaker paths; evaluation no longer warns about them.
-          exceptions =
-            lib.optional ns.wireguard.allowInsecureKeyMaterial "wireguard.allowInsecureKeyMaterial"
-            ++ lib.optional ns.wireguard.allowHostnameEndpoints "wireguard.allowHostnameEndpoints"
-            ++ lib.optional (ns.dns.mode == "compat") ''dns.mode = "compat"''
-            ++ lib.optional ns.dns.allowHostResolverIPC "dns.allowHostResolverIPC"
-            ++ map (
-              port:
-              "connectToHost.tcp ${toString port}: reaches the host's 127.0.0.1:${toString port}, outside the tunnel and egress policy"
-            ) (lib.unique ns.connectToHost.tcp)
-            ++ lib.concatLists (
-              lib.mapAttrsToList (
-                service: unit:
-                map (option: "${service}: vpn.${option}") (
-                  builtins.filter (option: unit.vpn.${option}) audit.exceptionFlags
-                )
-                ++ map (
-                  path:
-                  "${service}: vpn.hostRuntimePaths ${path}: a host path under /run, reachable outside the namespace"
-                ) unit.vpn.hostRuntimePaths
-              ) services
-            );
-        }
-      ) namespaces;
-    }
-  );
-  doctor =
-    pkgs.writers.writePython3Bin "vpn-confinement-doctor"
+  manifest = pkgs.writers.writeJSON "vpn-confinement-diagnostics.json" {
+    tools = {
+      cat = lib.getExe' pkgs.coreutils "cat";
+      ip = lib.getExe' pkgs.iproute2 "ip";
+      nft = lib.getExe pkgs.nftables;
+      sh = pkgs.runtimeShell;
+      systemctl = lib.getExe' config.systemd.package "systemctl";
+      unshare = lib.getExe' pkgs.util-linux "unshare";
+      wg = lib.getExe pkgs.wireguard-tools;
+    };
+    namespaces = lib.mapAttrs (
+      name: ns:
+      let
+        iface = ns.wireguard.interface;
+        wg = config.networking.wireguard.interfaces.${iface} or { };
+        pinning = ns.wireguard.endpointPinning;
+        inherit (ns.derived) hostLink;
+        inherit (ns.wireguard) configFile;
+        # Null in the manifest means that the namespace does not have it.
+        when = condition: value: if condition then value else null;
+        services = members name config.systemd.services;
+      in
       {
-        # Substituted store paths exceed 79 columns; keep all other lint checks.
-        flakeIgnore = [
-          "E501"
-          "W503"
-        ];
+        interface = iface;
+        # Kernel link kind; nixpkgs also supports amneziawg interfaces.
+        interfaceKind = wg.type or "wireguard";
+        inherit (ns) securityProfile servicePolicy;
+        dns = ns.dns.mode;
+        ipv6 = ns.ipv6.mode;
+        units = {
+          netns = names.netnsUnit name;
+          wireguard = names.wireguardUnit ns;
+          configFile = when (configFile != null) (names.configFileUnit name);
+          endpointPinning = when pinning.enable (names.endpointPinningUnit name);
+          endpointResolver = when (configFile != null) (names.endpointResolverUnit name);
+        };
+        hostLink = when hostLink.enable {
+          inherit (hostLink)
+            hostInterface
+            nsInterface
+            hostAddressIPv4
+            nsAddressIPv4
+            ;
+        };
+        publishedPorts =
+          let
+            # Over the host link, at the port that the service listens on.
+            direct =
+              protocol:
+              map (port: {
+                to = "host";
+                inherit protocol port;
+                hostPort = null;
+                socket = null;
+              }) (lib.unique ns.publishToHost.${protocol});
+            # Through a socket unit on the host.
+            proxied =
+              to:
+              map (entry: {
+                inherit to;
+                protocol = "tcp";
+                inherit (entry) port hostPort;
+                socket = names.proxyUnit "publish-${to}" name entry.hostPort;
+              });
+          in
+          direct "tcp"
+          ++ direct "udp"
+          ++ proxied "localhost" (lib.unique ns.publishToLocalhost.tcp)
+          ++ proxied "lan" (lib.unique ns.publishToLan.tcp);
+        # The peers are then in the provider's file, not listed here.
+        inherit configFile;
+        # Each table with the ruleset file the module loads into it; the doctor
+        # compares the live tables with them.
+        tables = {
+          namespace = rulesets.namespace name ns;
+          endpointPinning = when pinning.enable (rulesets.endpointPinning name ns wg);
+          hostLink = when hostLink.enable (rulesets.hostLink name ns);
+        };
+        # The namespace that sends the encrypted traffic; null is the host's.
+        socketNamespace = names.socketNamespace ns;
+        # Paths only: the doctor checks owner and mode and never opens them.
+        keyFiles = lib.remove null (
+          [ (wg.privateKeyFile or null) ] ++ map (peer: peer.presharedKeyFile or null) (wg.peers or [ ])
+        );
+        inherit (ns.wireguard) allowInsecureKeyMaterial;
+        peers = map (peer: {
+          keyHash = builtins.hashString "sha256" peer.publicKey;
+          inherit (peer) allowedIPs;
+        }) (wg.peers or [ ]);
+        services = lib.attrNames services;
+        # Every confined service must see this file as /etc/resolv.conf.
+        resolvConf = sandbox.resolvConf name ns;
+        sockets = lib.attrNames (members name config.systemd.sockets);
+        # Other sockets that listen in the namespace, such as connectToHost.
+        helperSockets = lib.attrNames (
+          lib.filterAttrs (
+            _: unit: !unit.vpn.enable && unit.socketConfig.NetworkNamespacePath or null == names.netnsPath name
+          ) config.systemd.sockets
+        );
+        # Acknowledged weaker paths; evaluation no longer warns about them.
+        exceptions =
+          lib.optional ns.wireguard.allowInsecureKeyMaterial "wireguard.allowInsecureKeyMaterial"
+          ++ lib.optional ns.wireguard.allowHostnameEndpoints "wireguard.allowHostnameEndpoints"
+          ++ lib.optional (ns.dns.mode == "compat") ''dns.mode = "compat"''
+          ++ lib.optional ns.dns.allowHostResolverIPC "dns.allowHostResolverIPC"
+          ++ map (
+            port:
+            "connectToHost.tcp ${toString port}: reaches the host's 127.0.0.1:${toString port}, outside the tunnel and egress policy"
+          ) (lib.unique ns.connectToHost.tcp)
+          ++ lib.concatLists (
+            lib.mapAttrsToList (
+              service: unit:
+              map (option: "${service}: vpn.${option}") (
+                builtins.filter (option: unit.vpn.${option}) (lib.attrNames audit.exceptionFlags)
+              )
+              ++ map (
+                path:
+                "${service}: vpn.hostRuntimePaths ${path}: a host path under /run, reachable outside the namespace"
+              ) unit.vpn.hostRuntimePaths
+            ) services
+          );
       }
-      (
-        pkgs.replaceVarsWith {
-          name = "vpn-confinement-doctor.py";
-          src = ./doctor.py;
-          replacements = {
-            manifest = toString manifest;
-            ip = lib.getExe' pkgs.iproute2 "ip";
-            nft = lib.getExe' pkgs.nftables "nft";
-            wg = lib.getExe' pkgs.wireguard-tools "wg";
-            systemctl = lib.getExe' pkgs.systemd "systemctl";
-            cat = lib.getExe' pkgs.coreutils "cat";
-            unshare = lib.getExe' pkgs.util-linux "unshare";
-            sh = pkgs.runtimeShell;
-          };
-        }
-      );
-
+    ) namespaces;
+  };
+  package = pkgs.callPackage ../../packages/doctor/package.nix { };
+  # The package is the same on every host; only this wrapper names a manifest.
+  doctor = pkgs.writeShellScriptBin package.meta.mainProgram ''
+    exec ${lib.getExe package} --manifest ${manifest} "$@"
+  '';
 in
 {
   config = lib.mkIf cfg.enable { environment.systemPackages = [ doctor ]; };

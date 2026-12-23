@@ -2,7 +2,8 @@
 # settings and resolver files. A bad definition fails at its own location.
 { lib }:
 let
-  vpnLib = import ./lib.nix { inherit lib; };
+  addresses = import ./addresses.nix { inherit lib; };
+  names = import ./names.nix { inherit lib; };
   string =
     name: description: check:
     lib.mkOptionType {
@@ -16,12 +17,12 @@ let
     string name description (value: builtins.match regex value != null);
 in
 {
-  ip = string "ipAddress" "literal IPv4 or IPv6 address" vpnLib.isIp;
-  cidr = string "cidr" "literal IPv4 or IPv6 address or CIDR" vpnLib.isCidr;
-  domain = string "domain" "DNS domain name" vpnLib.isDomain;
+  ip = string "ipAddress" "literal IPv4 or IPv6 address" addresses.isIp;
+  cidr = string "cidr" "literal IPv4 or IPv6 address or CIDR" addresses.isCidr;
+  domain = string "domain" "DNS domain name" addresses.isDomain;
   endpoint =
     string "wireguardEndpoint" "WireGuard endpoint (IPv4:port, [IPv6]:port or hostname:port)"
-      (value: vpnLib.parseEndpoint value != null);
+      (value: addresses.parseEndpoint value != null);
   ipv4Slash30 = string "ipv4Slash30" "IPv4 /30 network base, such as 169.254.10.0/30" (
     value:
     let
@@ -30,20 +31,20 @@ in
     in
     builtins.length parts == 2
     && builtins.elemAt parts 1 == "30"
-    && vpnLib.isIpv4 (builtins.head parts)
+    && addresses.isIpv4 (builtins.head parts)
     && lib.mod (lib.toInt (lib.last octets)) 4 == 0
   );
   namespaceName =
     pattern "namespaceName"
       "namespace name (1-64 characters of [A-Za-z0-9_.-], alphanumeric at both ends)"
-      vpnLib.namespaceNamePattern;
+      names.namespaceNamePattern;
   interfaceName =
     pattern "interfaceName"
       "interface name (1-15 characters of [A-Za-z0-9_.-], alphanumeric at both ends)"
-      vpnLib.interfaceNamePattern;
+      names.interfaceNamePattern;
   # A path literal is not a string: its type error explains the risk.
-  keyFile =
-    string "keyFile"
+  secretFile =
+    string "secretFile"
       "quoted absolute path (a Nix path literal such as ./wg.key copies the key into the world-readable Nix store)"
       (lib.hasPrefix "/");
   # A path the sandbox binds from the host's /run: plain components only,
