@@ -54,7 +54,9 @@ let
         })
         # Peers and their routes are set by separate units that the nixpkgs
         # target collects. Sockets must not wait for them (see below).
-        (mkIf (ns != null && kind == "service") { after = [ "${wireguard}.target" ]; })
+        (mkIf (ns != null && ns.wireguard.configFile == null && kind == "service") {
+          after = [ "${wireguard}.target" ];
+        })
       ]);
     };
 
@@ -109,23 +111,10 @@ let
     let
       name = config.vpn.namespace;
       ns = cfg.namespaces.${toString name} or null;
-      resolvConf = vpnLib.resolvConf pkgs name ns.dns;
-      nsswitchConf = pkgs.writeText "vpn-confinement-nsswitch.conf" vpnLib.nsswitchConf;
-      # systemd-resolved replaces its files by rename, which would detach a
-      # bind mount on them. The private /run keeps the namespace files in
-      # place, also where /etc/resolv.conf links into it.
-      ipc = vpnLib.ipcSandbox ns.dns.allowHostResolverIPC;
-      sandbox = ipc // {
-        BindReadOnlyPaths =
-          ipc.BindReadOnlyPaths
-          ++ map (target: "${resolvConf}:${target}") [
-            "/etc/resolv.conf"
-            "/run/systemd/resolve/stub-resolv.conf"
-            "/run/systemd/resolve/resolv.conf"
-          ]
-          ++ [ "${nsswitchConf}:/etc/nsswitch.conf" ]
-          # No "-": a missing path fails the start instead of hiding it.
-          ++ config.vpn.hostRuntimePaths;
+      shared = vpnLib.serviceSandbox pkgs name ns;
+      sandbox = shared // {
+        # No "-": a missing path fails the start instead of hiding it.
+        BindReadOnlyPaths = shared.BindReadOnlyPaths ++ config.vpn.hostRuntimePaths;
       };
       active = cfg.enable && config.vpn.enable && name != null;
       # Raw definitions: reading a merged serviceConfig here would recurse.
@@ -145,8 +134,11 @@ let
         && !builtins.any (
           unit: unit.name != config.name && lib.elem implicitUser unit.vpn.accountNames
         ) services;
-      bindTcp = ns.publishToHost.tcp ++ ns.ingress.fromTunnel.tcp;
-      bindUdp = ns.ingress.fromTunnel.udp;
+      bindTcp =
+        ns.publishToHost.tcp
+        ++ map (entry: entry.port) (ns.publishToLocalhost.tcp ++ ns.publishToLan.tcp)
+        ++ ns.ingress.fromTunnel.tcp;
+      bindUdp = ns.publishToHost.udp ++ ns.ingress.fromTunnel.udp;
     in
     {
       options.vpn = {

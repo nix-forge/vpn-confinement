@@ -90,9 +90,10 @@ jobs:
   flake-check:
     name: Flake Check (${{ matrix.system }})
     runs-on: ${{ matrix.runs_on }}
-    # The two VM checks take about 2 minutes on a 16-core KVM host; 45 leaves room
-    # for a 4-vCPU runner building the test closures without a cache.
-    timeout-minutes: 45
+    # Three VM checks on two NixOS releases take about 6 minutes on a 16-core KVM
+    # host; 90 leaves room for a 4-vCPU runner building the test closures
+    # without a cache.
+    timeout-minutes: 90
     permissions:
       contents: read
     strategy:

@@ -5,15 +5,11 @@ import { ConfinementDiagram } from "@/components/confinement-diagram";
 import { repoUrl } from "@/lib/shared";
 
 const config = `services.vpnConfinement.namespaces.vpn = {
-  dns.servers = [ "10.64.0.1" ];
-  wireguard = {
-    privateKeyFile = "/var/lib/vpn-confinement/secrets/vpn.key";
-    addresses = [ "10.64.0.2/32" ];
-    peer = {
-      publicKey = "<your provider's public key>";
-      endpoint = "192.0.2.1:51820";
-    };
-  };
+  # The WireGuard file from your provider
+  wireguard.configFile = "/var/lib/vpn-confinement/vpn.conf";
+
+  # Optional: a web UI at http://localhost:8080
+  publishToLocalhost.tcp = [ 8080 ];
 };
 
 systemd.services.qbittorrent.vpn.enable = true;`;
@@ -21,7 +17,7 @@ systemd.services.qbittorrent.vpn.enable = true;`;
 const doctor = `$ sudo vpn-confinement-doctor
 downloads: 1 problem
   wg-downloads; balanced profile; service policy profile; DNS strict; IPv6 disable
-  host link: namespace 169.254.7.102, host 169.254.7.101; published TCP 8080
+  published to localhost: host port 8080, namespace port 8080
   problem: tunnel is down: wireguard-wg-downloads is inactive
     fix: systemctl start wireguard-wg-downloads qbittorrent
   service qbittorrent: inactive, no process`;
@@ -100,8 +96,8 @@ export default function HomePage() {
         intro={
           <>
             <p>
-              Copy the values from your provider&apos;s WireGuard file, then
-              turn on one option per service.
+              Point the module at your provider&apos;s WireGuard file, then turn
+              on one option per service.
             </p>
             <p>
               Ready-made configurations:{" "}
@@ -186,7 +182,7 @@ export default function HomePage() {
       </Section>
 
       <footer className="flex flex-wrap justify-between gap-4 border-t py-10 text-sm text-fd-muted-foreground">
-        <p>MIT licensed. For NixOS unstable.</p>
+        <p>MIT licensed. For NixOS 26.11 and unstable.</p>
         <nav className="flex flex-wrap gap-6" aria-label="Project">
           <Link href="/docs/concepts/comparison">Comparison</Link>
           <Link href="/docs/project/contributing">Contributing</Link>

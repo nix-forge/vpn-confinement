@@ -3,6 +3,8 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # The stable release that the checks named stable-* run on.
+    nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-26.11";
 
     git-hooks-nix = {
       url = "github:cachix/git-hooks.nix";

@@ -35,6 +35,35 @@ let
       inherit description;
     };
 
+  # A TCP port that a host socket forwards into the namespace.
+  forwards =
+    description:
+    mkOption {
+      type = types.listOf (
+        types.coercedTo types.port (port: { inherit port; }) (
+          types.submodule (
+            { config, ... }: {
+              options = {
+                port = mkOption {
+                  type = types.port;
+                  description = "Port that the service listens on.";
+                };
+                hostPort = mkOption {
+                  type = types.port;
+                  default = config.port;
+                  defaultText = literalExpression "port";
+                  description = "Port that clients connect to on the host.";
+                };
+              };
+            }
+          )
+        )
+      );
+      default = [ ];
+      example = literalExpression "[ 8080 { port = 80; hostPort = 8081; } ]";
+      inherit description;
+    };
+
   peerOptions = {
     publicKey = mkOption {
       type = types.singleLineStr;
@@ -60,7 +89,8 @@ let
   namespaceModule =
     { name, config, ... }:
     let
-      hostLinkEnabled = config.hostLink.enable || config.publishToHost.tcp != [ ];
+      hostLinkEnabled =
+        config.hostLink.enable || config.publishToHost.tcp != [ ] || config.publishToHost.udp != [ ];
       subnet =
         if config.hostLink.subnetIPv4 != null then
           config.hostLink.subnetIPv4
@@ -99,6 +129,17 @@ let
         wireguard = {
           interface = option vpnTypes.interfaceName "wg0" "WireGuard interface moved into this namespace.";
 
+          configFile = option (types.nullOr vpnTypes.keyFile) null ''
+            Path of the WireGuard file from the VPN provider, outside the Nix
+            store. It replaces privateKeyFile, addresses, mtu and peer, and
+            dns.servers unless that is set too. The file is read when the
+            tunnel starts, so mistakes in it are reported then and not at
+            build time. Commands in it (PostUp and similar) never run, and
+            IPv6 entries are left out while ipv6.mode = "disable". Endpoints
+            may be host names: the host resolves them, and endpointPinning
+            follows. Rejected in highAssurance.
+          '';
+
           privateKeyFile = option (types.nullOr vpnTypes.keyFile) null ''
             Managed peer shorthand: private key file outside the Nix store. Used
             when wireguard.peer is set.
@@ -129,7 +170,8 @@ let
           '';
 
           allowHostnameEndpoints = bool false ''
-            Allow hostname:port peer endpoints. nixpkgs resolves them with
+            Allow hostname:port peer endpoints in Nix settings; configFile does
+            not need this. nixpkgs resolves them with
             `wg set` inside the confinement namespace, which normally succeeds
             only through the host's nscd, so the host resolver sees the
             provider hostname. Literal IP endpoints are the secure default.
@@ -173,7 +215,7 @@ let
               '';
           servers =
             option (types.listOf vpnTypes.ip) [ ]
-              "Resolvers reachable through the tunnel, written to the namespace resolv.conf.";
+              "Resolvers reachable through the tunnel, written to the namespace resolv.conf. Required, unless wireguard.configFile names some.";
           search =
             option (types.listOf vpnTypes.domain) [ ]
               "Search domains written to the namespace resolv.conf.";
@@ -195,10 +237,53 @@ let
           udp = ports "UDP ports accepted from the WireGuard interface.";
         };
 
-        publishToHost.tcp = ports ''
-          TCP ports that host-local clients may reach at
-          derived.hostLink.nsAddressIPv4. Enables the host link.
+        publishToHost = {
+          tcp = ports ''
+            TCP ports that host-local clients may reach at
+            derived.hostLink.nsAddressIPv4. Enables the host link.
+          '';
+          udp = ports ''
+            UDP ports that host-local clients may reach at
+            derived.hostLink.nsAddressIPv4. Enables the host link. DNS uses
+            both protocols: list its port here and in publishToHost.tcp.
+          '';
+        };
+
+        publishToLocalhost.tcp = forwards ''
+          TCP ports that programs on the host reach at localhost, such as a web
+          UI at http://localhost:8080. A proxy connects to the service at the
+          namespace's 127.0.0.1, so the service may listen on any address, and
+          sees every client as local.
         '';
+
+        publishToLan = {
+          tcp = forwards ''
+            TCP ports that the local network, and the host itself, reach at the
+            host's address. Opens them in networking.firewall for the addresses
+            in sources. A proxy connects to the service at the namespace's
+            127.0.0.1, so the service sees every client as local: turn off any
+            option that skips its login for localhost.
+          '';
+          sources = mkOption {
+            type = types.listOf vpnTypes.cidr;
+            default = [
+              "10.0.0.0/8"
+              "172.16.0.0/12"
+              "192.168.0.0/16"
+              "169.254.0.0/16"
+              "fc00::/7"
+              "fe80::/10"
+            ];
+            example = [ "192.168.1.0/24" ];
+            description = ''
+              Client addresses that may connect to publishToLan ports. The
+              default is every private range, so a port stays closed to the
+              Internet even on a host with a public address. systemd enforces
+              this with a cgroup filter. Inside a container that lacks one, it
+              only logs a warning: restrict the port in the firewall there.
+            '';
+          };
+        };
 
         connectToHost.tcp = ports ''
           Host TCP ports that confined services reach at 127.0.0.1:<port> in
@@ -287,9 +372,9 @@ in
       description = ''
         Confinement namespaces keyed by name. Each gets a network namespace
         (unit vpn-confinement-netns@<name>), a default-drop nftables policy and
-        a WireGuard interface. Changing the policy restarts the namespace unit,
-        which rebuilds the namespace and restarts its WireGuard interface and
-        services.
+        a WireGuard interface. A new firewall policy is loaded in place.
+        Changing the interface, ipv6.mode or whether there is a host link
+        rebuilds the namespace and restarts its tunnel and services.
       '';
     };
   };

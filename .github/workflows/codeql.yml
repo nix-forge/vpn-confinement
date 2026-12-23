@@ -19,7 +19,7 @@ jobs:
       security-events: write # Upload code scanning results.
     uses: nix-forge/ci/.github/workflows/codeql.yml@4ab5625bc19dccae2adc7e1dcfb0c5d3661892f4 # v2.14.0
     with:
-      languages: javascript-typescript
+      languages: javascript-typescript,rust
   queue-completion:
     continue-on-error: true
     name: Queue completion callback

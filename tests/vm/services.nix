@@ -1,5 +1,6 @@
 # Service-side behavior on one machine: what a confined service can see and
-# do, socket activation and host publishing, the doctor, and the examples. The WireGuard server runs on the same VM (loopback-peer.nix).
+# do, socket activation and host publishing, the doctor, and the examples.
+# The WireGuard server runs on the same VM (loopback-peer.nix).
 { lib, ... }:
 let
   common = import ./common.nix;
@@ -21,6 +22,7 @@ in
   nodes.machine =
     { pkgs, ... }:
     let
+      probeCommand = lib.getExe' (pkgs.callPackage ../tools/package.nix { }) "probe";
       probe = namespace: executable: extra: {
         wantedBy = [ "multi-user.target" ];
         vpn = {
@@ -30,7 +32,7 @@ in
         // extra;
         serviceConfig = {
           StateDirectory = "%N";
-          ExecStart = "${executable} ${./probe.py} /var/lib/%N ${tunnel.server4}\n";
+          ExecStart = "${executable} /var/lib/%N ${tunnel.server4}\n";
         };
       };
     in
@@ -78,22 +80,22 @@ in
 
       systemd.services = {
         # Quoted executables pass enforced command verification.
-        probe = lib.recursiveUpdate (probe "apps" "'${pkgs.python3}/bin/python3'" {
-          hardeningProfile = "strict";
-        }) { serviceConfig.DynamicUser = true; };
+        probe = lib.recursiveUpdate (probe "apps" "'${probeCommand}'" { hardeningProfile = "strict"; }) {
+          serviceConfig.DynamicUser = true;
+        };
         # Readiness goes through the service manager's notify socket.
-        probe-baseline = lib.recursiveUpdate (probe "apps" "\"${pkgs.python3}/bin/python3\"" { }) {
+        probe-baseline = lib.recursiveUpdate (probe "apps" "\"${probeCommand}\"" { }) {
           serviceConfig = {
             DynamicUser = true;
             Type = "notify";
           };
         };
         # The documented root exception still cannot reach the service manager.
-        probe-root = lib.recursiveUpdate (probe "rooty" "${pkgs.python3}/bin/python3" {
-          allowRoot = true;
-        }) { serviceConfig.User = "root"; };
+        probe-root = lib.recursiveUpdate (probe "rooty" probeCommand { allowRoot = true; }) {
+          serviceConfig.User = "root";
+        };
         # A login user (a warning in balanced) whose user manager runs on the host.
-        probe-login = lib.recursiveUpdate (probe "rooty" "${pkgs.python3}/bin/python3" { }) {
+        probe-login = lib.recursiveUpdate (probe "rooty" probeCommand { }) {
           requires = [ "user@1000.service" ];
           after = [ "user@1000.service" ];
           serviceConfig.User = "alice";
@@ -105,29 +107,23 @@ in
           };
           serviceConfig = {
             DynamicUser = true;
-            ExecStart = "${pkgs.python3}/bin/python3 ${pkgs.writeText "echo.py" ''
-              import socket
-              listener = socket.socket(fileno=3)
-              while True:
-                  conn, _ = listener.accept()
-                  conn.sendall(b"namespace-listener\n")
-                  conn.close()
-            ''}";
+            # Accepts on the listening socket that systemd passes as fd 3.
+            ExecStart = "${lib.getExe pkgs.socat} ACCEPT-FD:3,fork EXEC:'${lib.getExe' pkgs.coreutils "echo"} namespace-listener'";
           };
         };
         # The examples rely on the default namespace; this VM has four.
         transmission.vpn.namespace = "downloads";
         qbittorrent.vpn.namespace = "torrents";
-        # Keys and RPC credentials for the examples.
+        # Provider files and RPC credentials for the examples.
         example-secrets = {
           before = [
-            "wireguard-wg-downloads.service"
-            "wireguard-wg-torrents.service"
+            "vpn-confinement-config@downloads.service"
+            "vpn-confinement-config@torrents.service"
             "transmission.service"
           ];
           requiredBy = [
-            "wireguard-wg-downloads.service"
-            "wireguard-wg-torrents.service"
+            "vpn-confinement-config@downloads.service"
+            "vpn-confinement-config@torrents.service"
             "transmission.service"
           ];
           serviceConfig = {
@@ -136,11 +132,21 @@ in
           };
           script = ''
             umask 077
-            mkdir -p /var/lib/vpn-confinement/secrets
-            ${pkgs.wireguard-tools}/bin/wg genkey > /var/lib/vpn-confinement/secrets/vpn-downloads.key
-            ${pkgs.wireguard-tools}/bin/wg genkey > /var/lib/vpn-confinement/secrets/vpn-torrents.key
+            mkdir -p /var/lib/vpn-confinement
+            for name in downloads torrents; do
+              cat > "/var/lib/vpn-confinement/$name.conf" <<CONFIG
+            [Interface]
+            PrivateKey = $(${lib.getExe pkgs.wireguard-tools} genkey)
+            Address = 10.0.0.2/32
+            DNS = ${tunnel.server4}
+            [Peer]
+            PublicKey = ${common.keys.server.public}
+            AllowedIPs = 0.0.0.0/0, ::/0
+            Endpoint = 192.0.2.1:51820
+            CONFIG
+            done
             printf '%s' '{"rpc-username":"test-user","rpc-password":"test-password"}' \
-              > /var/lib/vpn-confinement/secrets/transmission-rpc.json
+              > /var/lib/vpn-confinement/transmission-rpc.json
           '';
         };
       };
@@ -273,9 +279,8 @@ in
           machine.fail("vpn-confinement-doctor apps")
           machine.succeed("systemctl restart wireguard-wg-apps.service")
 
-      with subtest("the Transmission example serves its RPC through nginx"):
+      with subtest("the Transmission example serves its RPC on localhost"):
           machine.wait_for_unit("transmission.service")
-          machine.wait_for_unit("nginx.service")
           rpc = "http://127.0.0.1:9091/transmission/rpc"
           machine.wait_until_succeeds(f"curl -s -o /dev/null -w '%{{http_code}}' {rpc} | grep -qx 401")
           machine.succeed(f"curl -s -u test-user:test-password -D /tmp/headers {rpc} >/dev/null")
@@ -295,8 +300,8 @@ in
           machine.wait_for_unit("transmission.service")
           machine.wait_until_succeeds(f"curl -s -o /dev/null -w '%{{http_code}}' {rpc} | grep -qx 401")
 
-      with subtest("the qBittorrent example accepts browser logins through nginx"):
-          ui = "http://127.0.0.1:8085"
+      with subtest("the qBittorrent example accepts browser logins on localhost"):
+          ui = "http://localhost:8085"
           machine.wait_until_succeeds(f"curl -sf -o /dev/null {ui}/")
           password = machine.succeed("journalctl -u qbittorrent -o cat | grep -o 'session: .*' | cut -c10-").strip()
           # A browser sends Origin; qBittorrent compares it with Host.

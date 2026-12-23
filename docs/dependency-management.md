@@ -1,21 +1,24 @@
 # Dependency management policy
 
-This policy covers Nix inputs, the Bun documentation toolchain, source
+This policy covers Nix inputs, Rust crates, the Bun documentation toolchain, source
 references, GitHub Actions, and test tooling in `vpn-confinement`.
 
 ## Inventory and provenance
 
-The authoritative dependency records are `flake.lock`, `site/bun.lock`,
+The authoritative dependency records are `flake.lock`, `flake/dev/flake.lock`,
+the `Cargo.lock` files
+under `packages/` and `tests/tools/`, `site/bun.lock`,
 generated option sources, and immutable action references in
 `.github/workflows/`. Updates identify the upstream source, revision or
 archive, license, and material transitive changes. Documentation dependencies
-are installed from the committed Bun lockfile.
+are installed from the committed Bun lockfile, and Nix fetches each crate by the
+checksum in `Cargo.lock`.
 
 ## Automated evaluation
 
 Pull requests and merge groups run dependency review, Bun's audit, CodeQL,
 flake checks, documentation builds, runtime tests, and repository checks.
-These checks cover the Nix and site dependency surfaces and are required
+These checks cover the Nix, Rust and site dependency surfaces and are required
 before protected `main` advances. A dependency or security check failure is a
 release blocker, not an advisory-only result.
 

@@ -72,6 +72,21 @@ sources for their site copies.
 - Avoid introducing compatibility escape hatches unless there is a clear
   operational need.
 
+## Languages
+
+Nix is the main language. For anything new, use the first of these that fits:
+
+1. Nix, with functions from `lib` and builders from `pkgs` instead of
+   hand-written ones. [Noogle](https://noogle.dev) searches both.
+2. A program that nixpkgs already packages. Call it with `lib.getExe` or
+   `lib.getExe'`.
+3. Rust, for code that has to parse, decide or use system calls. Unsafe code is
+   forbidden, Clippy warnings fail the checks, and each dependency needs a
+   reason: hosts compile the programs under `packages/` themselves.
+
+Keep shell to a few lines that call programs. The VM test scripts are Python
+because the NixOS test driver accepts nothing else.
+
 ## Pull Request Expectations
 
 - Describe what changed and why.
@@ -96,9 +111,22 @@ By participating in this project, you agree to follow `CODE_OF_CONDUCT.md`.
   rejection table, unit wiring invariants and firewall policy matrix. Rejection
   cases match an option path plus a key phrase, and an unrelated failure never
   counts as a pass.
-- `tests/eval/test_doctor.py`: doctor unit tests against a fake host
-  (`.#checks.<system>.doctor`).
+- `packages/doctor/src/inspect/tests.rs`: doctor unit tests against a fake host,
+  run when the package builds (`.#checks.<system>.doctor`).
+- `packages/tunnel/src/`: unit tests for reading provider files, next to the code
+  they test (`.#checks.<system>.tunnel`).
+- `packages/doctor/fuzz/`: feeds the doctor random tool output. CI runs it; try
+  it with `nix run .#doctor-fuzz -- -max_total_time=60`.
 - `tests/vm/leaks.nix`: an outside observer captures the client's uplink from
   boot and asserts that only WireGuard leaves it.
 - `tests/vm/services.nix`: service sandboxing, socket activation, host
   publishing, diagnostics and the files in `examples/`.
+- `tests/vm/features.nix`: a provider file whose endpoint is a host name, boot
+  without a network, ports published to localhost and the LAN, single commands,
+  and policy changes that keep connections open.
+- `tests/tools/`: the programs these tests run inside the VMs and the build
+  sandbox.
+
+The evaluation and VM checks also run on the current stable NixOS release, as
+`stable-eval`, `stable-vm-leaks` and so on. When a new release is out, change
+`nixpkgs-stable` in `flake/dev/flake.nix`.

@@ -51,7 +51,7 @@ in
         wantedBy = [ "multi-user.target" ];
         after = [ "wireguard-wg-peer.service" ];
         requires = [ "wireguard-wg-peer.service" ];
-        serviceConfig.ExecStart = "${pkgs.iperf3}/bin/iperf3 -s -B ${server}";
+        serviceConfig.ExecStart = "${lib.getExe pkgs.iperf3} -s -B ${server}";
       };
     };
     testScript = ''

@@ -3,8 +3,8 @@ title: Introduction
 description: Send one service through a VPN, keep the rest of the host as it is, and stop traffic when the tunnel drops.
 ---
 
-VPN Confinement is a NixOS module. You declare a WireGuard tunnel, set
-`vpn.enable = true` on a systemd service, and that service can reach the
+VPN Confinement is a NixOS module. You point it at your provider's WireGuard
+file, set `vpn.enable = true` on a systemd service, and that service can reach the
 Internet only through the tunnel. Every other service keeps its normal network.
 
 <ConfinementDiagram />
@@ -28,8 +28,8 @@ the WireGuard interface.
 
 ## Is it for you?
 
-It fits if you run **NixOS unstable**, your provider gives you a **WireGuard
-configuration file**, and you want **some** services on the VPN, such as a
+It fits if you run **NixOS** 26.11 or unstable, your provider gives you a
+**WireGuard configuration file**, and you want **some** services on the VPN, such as a
 torrent client or an indexer manager.
 
 Look elsewhere if you need the following:

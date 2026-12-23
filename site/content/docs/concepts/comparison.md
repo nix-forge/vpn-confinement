@@ -7,8 +7,8 @@ description: How this module differs from other ways to put a service behind a V
 
 | | Scope | Best for |
 | --- | --- | --- |
-| **This module** | Selected systemd services | Strict isolation, checked when you build |
-| [Maroka-chan/VPN-Confinement](https://github.com/Maroka-chan/VPN-Confinement) | Selected systemd services and commands | Quick setup from a provider file, LAN access, desktop apps |
+| **This module** | Selected systemd services and commands | Strict isolation, checked when you build |
+| [Maroka-chan/VPN-Confinement](https://github.com/Maroka-chan/VPN-Confinement) | Selected systemd services and commands | Desktop apps, open-ended access to the LAN |
 | [gluetun](https://github.com/qdm12/gluetun) | Containers | Docker or Podman stacks, OpenVPN, many providers built in |
 | Host-wide VPN with a kill switch | The whole machine | Laptops and single-purpose machines |
 
@@ -24,21 +24,21 @@ This table describes its
 
 | | This module | Maroka-chan |
 | --- | --- | --- |
-| Tunnel settings | Nix options, plus a key file | The provider's file, used as it is |
-| Reach a web UI | From the host. The LAN needs a reverse proxy | From the host, or the LAN through port mappings |
+| Tunnel settings | The provider's file, or Nix options checked when you build | The provider's file |
+| Reach a web UI | On `localhost`, or from chosen LAN addresses | From the host, or the LAN through port mappings |
 | Reach the host | Single loopback ports or sockets | Any address or subnet you allow |
-| Run a desktop app or shell command | No | Yes, with `vpntunnel` |
+| Run a shell command | Yes, sandboxed, with `vpn-confinement-run` | Yes, with `vpntunnel` |
+| Run a desktop app | No | Yes, with `vpntunnel` |
 | Announce services over mDNS | No | Yes |
-| Endpoint host names | Needs an exception | Yes, with retries |
-| Policy changes | Rebuild the namespace and restart its services | Applied in place |
+| Endpoint host names | Yes, from a provider file | Yes, with retries |
 | Root services | Rejected without an exception | Allowed |
 | Service sandbox | Private `/run`, no capabilities, hidden processes | Hides the host's DNS services |
 | Destination allowlist inside the tunnel | Yes | No |
 | Outer WireGuard traffic limited to the VPN server | Yes, by default | No |
 | Diagnostics | `vpn-confinement-doctor` | `systemctl` and `wg show` |
 
-Choose theirs for desktop apps, simple LAN access, or to use a provider file
-directly. Choose this one if you want the service cut off from host daemons as
+Choose theirs for desktop apps, mDNS, or services that need to open connections
+to your whole LAN. Choose this one if you want the service cut off from host daemons as
 well as from the network, and mistakes caught when you build.
 
 ## gluetun

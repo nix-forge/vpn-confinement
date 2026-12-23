@@ -130,8 +130,10 @@ let
     role: name: "${if role == "host" then "vh-" else "vn-"}${substring 0 12 (sha "${role}:${name}")}";
 
   wireguardFwMark = interface: lib.mod (hashInt interface) 4294967294 + 1;
+
+  configDirectory = name: "/run/vpn-confinement/${name}";
 in
-{
+rec {
   inherit
     isIpv4
     isIpv6
@@ -163,14 +165,42 @@ in
     ipv6 = builtins.filter (value: isIpv6 (elemAt (splitString "/" value) 0)) values;
   };
 
-  # One file per namespace: units.nix binds it and the doctor compares it.
+  # What wireguard.configFile says is known only at run time:
+  # config-file.nix keeps it here.
+  inherit configDirectory;
+
+  # One file per namespace: services bind it and the doctor compares it.
   resolvConf =
-    pkgs: name: dns:
-    pkgs.writeText "vpn-confinement-${name}.resolv.conf" ''
-      ${concatMapStringsSep "\n" (server: "nameserver ${server}") dns.servers}
-      ${lib.optionalString (dns.search != [ ]) "search ${concatStringsSep " " dns.search}"}
-      options edns0
-    '';
+    pkgs: name: ns:
+    if ns.wireguard.configFile != null then
+      "${configDirectory name}/resolv.conf"
+    else
+      "${pkgs.writeText "vpn-confinement-${name}.resolv.conf" ''
+        ${concatMapStringsSep "\n" (server: "nameserver ${server}") ns.dns.servers}
+        ${lib.optionalString (ns.dns.search != [ ]) "search ${concatStringsSep " " ns.dns.search}"}
+        options edns0
+      ''}";
+
+  # The mounts of everything that runs a program for the user in a namespace.
+  # systemd-resolved replaces its files by rename, which would detach a bind
+  # mount on them. The private /run keeps the namespace files in place, also
+  # where /etc/resolv.conf links into it.
+  serviceSandbox =
+    pkgs: name: ns:
+    let
+      ipc = ipcSandbox ns.dns.allowHostResolverIPC;
+    in
+    ipc
+    // {
+      BindReadOnlyPaths =
+        ipc.BindReadOnlyPaths
+        ++ map (target: "${resolvConf pkgs name ns}:${target}") [
+          "/etc/resolv.conf"
+          "/run/systemd/resolve/stub-resolv.conf"
+          "/run/systemd/resolve/resolv.conf"
+        ]
+        ++ [ "${pkgs.writeText "vpn-confinement-nsswitch.conf" nsswitchConf}:/etc/nsswitch.conf" ];
+    };
 
   # Host IPC masks for confined services and connectToHost proxies.
   # /run holds host IPC: the service manager and the other systemd daemons,
@@ -222,10 +252,9 @@ in
   # resolves DynamicUser and userdb names in-process without host DNS.
   nssSystemd =
     pkgs: systemd:
-    pkgs.runCommand "vpn-confinement-nss-systemd" { } ''
-      mkdir -p $out/lib
-      ln -s ${systemd}/lib/libnss_systemd.so.2 $out/lib/
-    '';
+    pkgs.linkFarm "vpn-confinement-nss-systemd" {
+      "lib/libnss_systemd.so.2" = "${systemd}/lib/libnss_systemd.so.2";
+    };
 
   # Confined services cannot reach nscd. passwd and group also use
   # nss-systemd, which units.nix makes loadable in-process; hosts never leave

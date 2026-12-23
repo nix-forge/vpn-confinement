@@ -14,7 +14,7 @@
     <a href="https://nix-forge.github.io/vpn-confinement/docs/reference/options/">Options</a>
   </p>
 
-  <a href="https://nixos.org"><img src="https://img.shields.io/badge/NixOS-unstable-5277C3?logo=nixos&logoColor=white" alt="NixOS unstable" /></a>
+  <a href="https://nixos.org"><img src="https://img.shields.io/badge/NixOS-26.11%20%7C%20unstable-5277C3?logo=nixos&logoColor=white" alt="NixOS 26.11 and unstable" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/nix-forge/vpn-confinement" alt="MIT license" /></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/nix-forge/vpn-confinement"><img src="https://api.scorecard.dev/projects/github.com/nix-forge/vpn-confinement/badge" alt="OpenSSF Scorecard" /></a>
   <a href="https://www.bestpractices.dev/en/projects/14640/passing"><img src="https://www.bestpractices.dev/projects/14640/badge" alt="OpenSSF Best Practices" /></a>
@@ -32,8 +32,9 @@
 
 - **No fallback.** The service lives in its own network namespace, and the
   WireGuard interface is the only way out.
-- **One option per service.** Set `vpn.enable = true`. Everything else on the
-  host keeps its normal network.
+- **Two settings to start.** Point it at your provider's WireGuard file and set
+  `vpn.enable = true` on a service. Everything else on the host keeps its normal
+  network.
 - **The common leaks are closed.** DNS goes to your provider's resolver through
   the tunnel, IPv6 is off, and host daemons cannot make connections for the
   service.
@@ -47,8 +48,8 @@
 
 ## Quick start
 
-You need NixOS unstable with flakes, and a WireGuard configuration file from
-your VPN provider.
+You need NixOS 26.11 or unstable with flakes, and a WireGuard configuration file
+from your VPN provider.
 
 **1. Add the module to your flake.**
 
@@ -64,30 +65,22 @@ your VPN provider.
 }
 ```
 
-**2. Store the private key** where only root can read it. Paste the
-`PrivateKey` value from your provider's file into the editor.
+**2. Save the provider's file** where only root can read it. Paste its contents
+into the editor.
 
 ```bash
-sudo install -d -m 0700 /var/lib/vpn-confinement/secrets
-sudo install -m 0600 /dev/null /var/lib/vpn-confinement/secrets/vpn.key
-sudoedit /var/lib/vpn-confinement/secrets/vpn.key
+sudo install -d -m 0700 /var/lib/vpn-confinement
+sudo install -m 0600 /dev/null /var/lib/vpn-confinement/vpn.conf
+sudoedit /var/lib/vpn-confinement/vpn.conf
 ```
 
-**3. Declare the tunnel and pick a service.** The other values come from the same
-file.
+**3. Declare the tunnel and pick a service.**
 
 ```nix
 {
   services.vpnConfinement.namespaces.vpn = {
-    dns.servers = [ "10.64.0.1" ]; # DNS
-    wireguard = {
-      privateKeyFile = "/var/lib/vpn-confinement/secrets/vpn.key";
-      addresses = [ "10.64.0.2/32" ]; # Address, IPv4 only
-      peer = {
-        publicKey = "<PublicKey>";
-        endpoint = "192.0.2.1:51820"; # Endpoint, as an IP address
-      };
-    };
+    wireguard.configFile = "/var/lib/vpn-confinement/vpn.conf";
+    publishToLocalhost.tcp = [ 8080 ]; # optional: a web UI at http://localhost:8080
   };
 
   systemd.services.my-service.vpn.enable = true;
@@ -100,20 +93,23 @@ file.
 $ sudo vpn-confinement-doctor
 vpn: OK
   wg0; balanced profile; service policy profile; DNS strict; IPv6 disable
+  published to localhost: host port 8080, namespace port 8080
   service my-service: active, in namespace
   handshakes: 6 s ago
 ```
 
 The [full quick start](https://nix-forge.github.io/vpn-confinement/docs/quick-start/)
-also shows how to compare the service's public address with your own.
+also shows how to compare the service's public address with your own, and how to
+declare the tunnel in Nix instead, so that mistakes in it fail the build.
 
 ## Recipes and guides
 
 | I want to | Read |
 | --- | --- |
 | Run a torrent client | [qBittorrent](https://nix-forge.github.io/vpn-confinement/docs/recipes/qbittorrent/) or [Transmission](https://nix-forge.github.io/vpn-confinement/docs/recipes/transmission/) |
-| Open a service's web UI | [Open a web UI](https://nix-forge.github.io/vpn-confinement/docs/guides/web-ui/) |
+| Open a service's web UI, from the host or the LAN | [Open a web UI](https://nix-forge.github.io/vpn-confinement/docs/guides/web-ui/) |
 | Connect Prowlarr to Sonarr, or an app to a database | [Reach host services](https://nix-forge.github.io/vpn-confinement/docs/guides/host-services/) |
+| Run one command through the VPN | [Run a command](https://nix-forge.github.io/vpn-confinement/docs/guides/run-a-command/) |
 | Use a forwarded port | [Accept incoming connections](https://nix-forge.github.io/vpn-confinement/docs/guides/incoming-ports/) |
 | Use sops-nix or agenix | [Manage keys](https://nix-forge.github.io/vpn-confinement/docs/guides/secrets/) |
 | Fix a problem | [Troubleshooting](https://nix-forge.github.io/vpn-confinement/docs/help/troubleshooting/) |
@@ -122,8 +118,8 @@ The recipes in [`examples/`](examples) are covered by the VM tests.
 
 ## Is it the right tool?
 
-It confines **systemd services** on **NixOS unstable** with **WireGuard**. For
-desktop apps, containers, OpenVPN or a whole machine, the
+It confines **systemd services** and **single commands** on **NixOS** with
+**WireGuard**. For desktop apps, containers, OpenVPN or a whole machine, the
 [comparison](https://nix-forge.github.io/vpn-confinement/docs/concepts/comparison/)
 points to better options, including the similarly named but unrelated
 [Maroka-chan/VPN-Confinement](https://github.com/Maroka-chan/VPN-Confinement).

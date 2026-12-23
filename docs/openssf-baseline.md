@@ -55,7 +55,7 @@ or plaintext credentials.
 
 ## Release and dependency controls
 
-Flake inputs, the Bun lockfile, and generated option documentation are reviewed
+Flake inputs, the Cargo and Bun lockfiles, and generated option documentation are reviewed
 with their security and compatibility impact. Dependency review blocks new
 low-or-higher severity vulnerabilities. CodeQL and SCA findings must be fixed
 before a future release unless a reviewed suppression records why the finding
@@ -86,7 +86,7 @@ records reviewed non-affectability statements. Support rules are in
 | --- | --- |
 | Least-privilege CI and trusted inputs | Empty default permissions, job scopes, pinned actions, quoted inputs, and no fork secrets |
 | Releases and change logs | This release policy and the documentation site |
-| Dependencies | flake.lock, site/bun.lock, dependency review, and CodeQL |
+| Dependencies | flake.lock, Cargo.lock files, site/bun.lock, dependency review, and CodeQL |
 | Build and test instructions | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 | Governance | [GOVERNANCE.md](../GOVERNANCE.md) |
 | Contributor legal agreement | [DCO](../DCO) and .github/workflows/dco.yml |

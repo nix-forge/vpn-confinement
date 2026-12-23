@@ -109,9 +109,9 @@ const groups: Group[] = [
   {
     title: "WireGuard",
     intro:
-      "The tunnel. `peer`, `privateKeyFile`, `addresses` and `mtu` are a shorthand for one peer. Define `networking.wireguard.interfaces` yourself for several.",
+      "The tunnel. Set `configFile` to use your provider's file, or `peer`, `privateKeyFile` and `addresses` to repeat its values in Nix. Define `networking.wireguard.interfaces` yourself for several peers in Nix.",
     strip: namespace,
-    prefixes: ["wireguard."],
+    prefixes: ["wireguard.configFile", "wireguard."],
   },
   { title: "DNS", strip: namespace, prefixes: ["dns."] },
   { title: "IPv6", strip: namespace, prefixes: ["ipv6."] },
@@ -120,7 +120,14 @@ const groups: Group[] = [
     intro:
       "Who may connect to confined services, and which host services they may reach. Everything is closed by default.",
     strip: namespace,
-    prefixes: ["publishToHost.", "connectToHost.", "ingress.", "hostLink."],
+    prefixes: [
+      "publishToLocalhost.",
+      "publishToLan.",
+      "publishToHost.",
+      "connectToHost.",
+      "ingress.",
+      "hostLink.",
+    ],
   },
   { title: "Egress", strip: namespace, prefixes: ["egress."] },
   {
@@ -156,6 +163,10 @@ const readableTypes: [string, string][] = [
   [
     "16 bit unsigned integer; between 0 and 65535 (both inclusive)",
     "port number",
+  ],
+  [
+    "((submodule) or port number convertible to it)",
+    "port number, or `{ port, hostPort }`",
   ],
   ["(optionally newline-terminated) single-line string", "single-line string"],
 ];

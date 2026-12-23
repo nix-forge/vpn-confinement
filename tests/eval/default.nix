@@ -202,9 +202,13 @@ let
       )
     );
 
-  policyManifest = pkgs.writeText "vpn-confinement-policy-matrix.json" (
-    builtins.toJSON (policy.manifest policyConfig)
+  policyManifest = pkgs.writers.writeJSON "vpn-confinement-policy-matrix.json" (
+    policy.manifest policyConfig
   );
+  failures = pkgs.writeText "vpn-confinement-eval-failures" (
+    lib.concatLines (map (failure: "FAIL: ${failure}") results)
+  );
+  tools = pkgs.callPackage ../tools/package.nix { };
 
   doctor =
     lib.findFirst (package: lib.getName package == "vpn-confinement-doctor")
@@ -215,29 +219,21 @@ pkgs.runCommand "vpn-confinement-eval"
   {
     nativeBuildInputs = [
       pkgs.nftables
-      pkgs.python3
       pkgs.util-linux
+      tools
     ];
-    failures = builtins.toJSON results;
-    passAsFile = [ "failures" ];
   }
   ''
     status=0
-    python3 - "$failuresPath" <<'PY' || status=1
-    import json, sys
-    failures = json.load(open(sys.argv[1]))
-    for failure in failures:
-        print("FAIL:", failure)
-    print(f"evaluation cases: {len(failures)} failures")
-    sys.exit(1 if failures else 0)
-    PY
+    cat ${failures}
+    echo "evaluation cases: ${toString (length results)} failures"
+    [ ! -s ${failures} ] || status=1
 
     # Firewall invariants over the option matrix, read back from the kernel
     # in a throwaway user and network namespace.
-    unshare --user --map-root-user --net python3 ${./check_policy.py} ${policyManifest} || status=1
+    unshare --user --map-root-user --net check-policy ${policyManifest} || status=1
 
-    # The installed diagnostics command must run. replaceVarsWith already
-    # fails the build on any unsubstituted placeholder.
+    # The installed diagnostics command must run.
     ${lib.getExe doctor} --help | grep -q usage: || status=1
 
     [ "$status" = 0 ] && touch "$out"

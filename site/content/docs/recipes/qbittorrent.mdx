@@ -3,8 +3,9 @@ title: qBittorrent
 description: Downloads through the VPN, web UI on localhost.
 ---
 
-qBittorrent runs in the VPN namespace. nginx runs on the host and serves the
-web UI at `127.0.0.1:8080`, so the UI is not exposed to your LAN or the VPN.
+qBittorrent runs in the VPN namespace, and its web UI opens at
+`http://localhost:8080` on the host. The UI is not exposed to your LAN or the
+VPN.
 
 <Steps>
 <Step>
@@ -18,20 +19,17 @@ save this file next to your configuration and import it:
   ../../../../examples/qbittorrent.nix
 </include>
 
-Replace the DNS server, address, public key and endpoint with the values from
-your provider's WireGuard file.
-
 </Step>
 <Step>
 
-### Install the private key
+### Save the provider's file
 
-Paste the `PrivateKey` value from the provider's file into the editor:
+Paste the contents of your provider's WireGuard file into the editor:
 
 ```bash
-sudo install -d -m 0700 /var/lib/vpn-confinement/secrets
-sudo install -m 0600 /dev/null /var/lib/vpn-confinement/secrets/vpn-torrents.key
-sudoedit /var/lib/vpn-confinement/secrets/vpn-torrents.key
+sudo install -d -m 0700 /var/lib/vpn-confinement
+sudo install -m 0600 /dev/null /var/lib/vpn-confinement/torrents.conf
+sudoedit /var/lib/vpn-confinement/torrents.conf
 ```
 
 </Step>
@@ -44,7 +42,7 @@ $ sudo nixos-rebuild switch
 $ sudo vpn-confinement-doctor torrents
 torrents: OK
   wg-torrents; balanced profile; service policy profile; DNS strict; IPv6 disable
-  host link: namespace 169.254.49.142, host 169.254.49.141; published TCP 8080
+  published to localhost: host port 8080, namespace port 8080
   service qbittorrent: active, in namespace
   handshakes: 6 s ago
 ```
@@ -60,18 +58,31 @@ qBittorrent creates a temporary password at each start until you set your own:
 journalctl -u qbittorrent | grep 'temporary password'
 ```
 
-Open [http://127.0.0.1:8080](http://127.0.0.1:8080), log in as `admin`, and set
+Open [http://localhost:8080](http://localhost:8080), log in as `admin`, and set
 a permanent password under **Tools → Options → WebUI**.
 
 From another computer, forward the **same** port over SSH and open the same
 address there. qBittorrent rejects logins when the port differs:
 
 ```bash
-ssh -L 8080:127.0.0.1:8080 you@your-nixos-host
+ssh -L 8080:localhost:8080 you@your-nixos-host
 ```
 
 </Step>
 </Steps>
+
+## Open the UI on your LAN
+
+Publish the port to the LAN instead of localhost, and set a permanent password
+first:
+
+```nix
+services.vpnConfinement.namespaces.torrents.publishToLan.tcp = [ 8080 ];
+```
+
+Leave **Bypass authentication for clients on localhost** off in qBittorrent.
+Every client looks local to it. See [Open a web UI](../guides/web-ui.md) for
+limiting who can connect.
 
 ## Forward a port
 

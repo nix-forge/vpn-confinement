@@ -311,7 +311,7 @@ in
         map (path: {
           inherit (entry) field;
           inherit path;
-        }) (lib.concatMap (value: found (toString value)) (builtins.filter (v: v != null) entry.values))
+        }) (lib.concatMap (value: found (toString value)) (lib.remove null entry.values))
       ) fields
     );
 

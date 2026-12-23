@@ -7,6 +7,44 @@ This page lists changes that can alter or break an existing configuration,
 newest first. Rebuild with `nixos-rebuild build` and read every evaluation
 warning before switching.
 
+## Provider files, published ports and in-place changes (after commit `1409fc4`)
+
+New, and nothing to change for existing configurations:
+
+- `wireguard.configFile` reads the tunnel from your provider's file, including
+  endpoints that are host names.
+- [`publishToLocalhost.tcp` and `publishToLan.tcp`](../guides/web-ui.md) replace
+  most reverse proxies, and `publishToHost.udp` publishes UDP.
+- [`vpn-confinement-run`](../guides/run-a-command.md) runs one command in a
+  namespace.
+- Programs in a namespace can use `ping` without privileges, if the host allows
+  it.
+- NixOS 26.11 is supported and tested.
+
+Changed behavior:
+
+- A new port or egress policy is loaded into the running namespace. Before, it
+  restarted the tunnel and every service in it. Open connections that the new
+  policy forbids still stop.
+- Tunnels with an IP address as endpoint no longer wait for
+  `network-online.target`. Confined services start sooner at boot, possibly
+  before the network is up. A service that gives up when it has no connection
+  needs `Restart = "on-failure"`.
+- The doctor prints published ports as `published TCP 8080, UDP 53`, and in JSON
+  as `publishedPorts.tcp` and `publishedPorts.udp`.
+- The first build compiles one more small Rust program if you use
+  `wireguard.configFile`.
+
+## Doctor in Rust (after commit `1409fc4`)
+
+- `vpn-confinement-doctor` is now a Rust program instead of a Python script. Its
+  arguments, checks, text and JSON are the same, and the module no longer
+  installs Python. Your system compiles it, so the first build, and each one
+  after a nixpkgs update, takes about half a minute more and may download the
+  Rust compiler.
+- The flake package `options-doc-markdown` is replaced by `options-doc-json`.
+  `doctor` and `doctor-fuzz` are new.
+
 ## Private `/run` (after commit `a043ebf`)
 
 - Confined services and `connectToHost` proxies get an empty read-only `/run`

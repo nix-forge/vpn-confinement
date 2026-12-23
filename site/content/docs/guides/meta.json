@@ -4,6 +4,7 @@
     "web-ui",
     "host-services",
     "incoming-ports",
+    "run-a-command",
     "secrets",
     "multiple-namespaces"
   ]

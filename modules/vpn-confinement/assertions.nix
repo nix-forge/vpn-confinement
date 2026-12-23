@@ -23,6 +23,7 @@ let
   sockets = config.systemd.sockets;
   wireguardInterfaces = config.networking.wireguard.interfaces;
   namespaces = filterAttrs (_: ns: ns.enable) cfg.namespaces;
+  hostForwards = ns: lib.unique ns.publishToLocalhost.tcp ++ lib.unique ns.publishToLan.tcp;
   confined = filterAttrs (_: unit: unit.vpn.enable);
   path = name: "/run/netns/${name}";
   check = assertion: message: { inherit assertion message; };
@@ -33,11 +34,11 @@ let
     in
     endpoint != null && (vpnLib.parseEndpoint endpoint).family or null == "dns";
   duplicates =
-    values: lib.unique (builtins.filter (value: lib.count (other: other == value) values > 1) values);
+    values: lib.attrNames (filterAttrs (_: same: lib.length same > 1) (lib.groupBy toString values));
   unique =
     what: values:
     check (duplicates values == [ ])
-      "${what} must be unique across enabled namespaces; duplicated: ${concatStringsSep ", " (map toString (duplicates values))}.";
+      "${what} must be unique across enabled namespaces; duplicated: ${concatStringsSep ", " (duplicates values)}.";
   # Namespaces by WireGuard interface. A shared interface gets one message;
   # the checks that would only repeat it are skipped.
   interfaceUsers = lib.groupBy (name: namespaces.${name}.wireguard.interface) (
@@ -52,11 +53,12 @@ let
       p = "services.vpnConfinement.namespaces.${name}";
       wg = ns.wireguard.interface;
       w = "networking.wireguard.interfaces.${wg}";
-      wgConfig = wireguardInterfaces.${wg};
+      wgConfig = wireguardInterfaces.${wg} or { };
       peers = wgConfig.peers or [ ];
       highAssurance = ns.securityProfile == "highAssurance";
+      fromFile = ns.wireguard.configFile != null;
       allowHostnames = ns.wireguard.allowHostnameEndpoints;
-      endpoints = builtins.filter (endpoint: endpoint != null) (map (peer: peer.endpoint or null) peers);
+      endpoints = lib.remove null (map (peer: peer.endpoint or null) peers);
       parsed = map vpnLib.parseEndpoint endpoints;
       hostnames = map (peer: peer.endpoint) (builtins.filter hostnameEndpoint peers);
       # Hostnames without the opt-in get one message; the pinning and refresh
@@ -72,14 +74,15 @@ let
         ) > 0;
       inlineSecrets =
         (wgConfig.privateKey or null) != null || any (peer: (peer.presharedKey or null) != null) peers;
-      keyPaths = builtins.filter (key: key != null) (
+      keyPaths = lib.remove null (
         [ (wgConfig.privateKeyFile or null) ] ++ map (peer: peer.presharedKeyFile or null) peers
       );
       # Only an interface of this namespace alone, with peers and a key, makes
       # the WireGuard checks meaningful. Otherwise one message replaces their
       # cascade.
       usable =
-        !(shared ? ${wg})
+        !fromFile
+        && !(shared ? ${wg})
         && peers != [ ]
         && ((wgConfig.privateKeyFile or null) != null || (wgConfig.privateKey or null) != null);
       routes = (wgConfig.ips or [ ]) ++ concatMap (peer: peer.allowedIPs or [ ]) peers;
@@ -88,12 +91,29 @@ let
       socketNamespace = ns.wireguard.socketNamespace;
       hostResolverPorts = lib.intersectLists [ 53 853 ] ns.connectToHost.tcp;
       connectClash = lib.unique (
-        lib.intersectLists ns.connectToHost.tcp (ns.publishToHost.tcp ++ ns.ingress.fromTunnel.tcp)
+        lib.intersectLists ns.connectToHost.tcp (
+          ns.publishToHost.tcp ++ map (entry: entry.port) (hostForwards ns) ++ ns.ingress.fromTunnel.tcp
+        )
       );
     in
     {
       assertions = [
-        (check (ns.dns.servers != [ ]) "${p}.dns.servers must be non-empty.")
+        (check (
+          fromFile || ns.dns.servers != [ ]
+        ) "${p}.dns.servers must be non-empty, unless wireguard.configFile is set.")
+        (check
+          (
+            !fromFile
+            || (
+              ns.wireguard.peer == null
+              && ns.wireguard.privateKeyFile == null
+              && ns.wireguard.addresses == [ ]
+              && ns.wireguard.mtu == null
+              && !(wireguardInterfaces ? ${wg})
+            )
+          )
+          "${p}.wireguard.configFile already defines the tunnel. Remove wireguard.{privateKeyFile, addresses, mtu, peer} and ${w}, or remove configFile."
+        )
         (check (
           ns.ipv6.mode == "tunnel" || (vpnLib.splitFamilies ns.dns.servers).ipv6 == [ ]
         ) "${p}.dns.servers cannot include IPv6 when ipv6.mode = \"disable\".")
@@ -122,7 +142,7 @@ let
           "${p}.wireguard.peer is ignored because ${w} also sets privateKeyFile, ips or peers. Use either the wireguard.peer shorthand or ${w}, not both."
         )
         (check (connectClash == [ ])
-          "${p}.connectToHost.tcp ports ${concatStringsSep ", " (map toString connectClash)} are also listeners in publishToHost.tcp or ingress.fromTunnel.tcp. A port in the namespace cannot both reach a host service and accept connections; use different ports."
+          "${p}.connectToHost.tcp ports ${concatStringsSep ", " (map toString connectClash)} are also listeners in publishToHost.tcp, publishToLocalhost.tcp, publishToLan.tcp or ingress.fromTunnel.tcp. A port in the namespace cannot both reach a host service and accept connections; use different ports."
         )
         (check (hostResolverPorts == [ ] || ns.dns.allowHostResolverIPC)
           "${p}.connectToHost.tcp includes the resolver ports ${concatStringsSep ", " (map toString hostResolverPorts)}: a host resolver reached through them resolves names outside the tunnel and bypasses dns.mode = \"strict\". Remove them${
@@ -131,14 +151,17 @@ let
             ) ", or set dns.allowHostResolverIPC = true to accept host name resolution"
           }."
         )
-        (check (shared ? ${wg} || usable)
-          "${p}.wireguard.interface = \"${wg}\", but ${w} has no peers or private key. Set ${p}.wireguard.{privateKeyFile, addresses, peer}, define ${w} (see examples/transmission.nix), or point wireguard.interface at the interface you defined."
+        (check (shared ? ${wg} || usable || fromFile)
+          "${p}.wireguard.interface = \"${wg}\", but ${w} has no peers or private key. Set ${p}.wireguard.configFile to your provider's file, set wireguard.{privateKeyFile, addresses, peer}, define ${w} (see examples/transmission.nix), or point wireguard.interface at the interface you defined."
         )
         (check (ns.hostLink.hostIf == null && ns.hostLink.nsIf == null)
           "${p}.hostLink.hostIf and hostLink.nsIf were removed. The veth names are now derived from the namespace name (${vpnLib.hostLinkInterfaceName "host" name} and ${vpnLib.hostLinkInterfaceName "ns" name}); remove both settings and read derived.hostLink.hostInterface and derived.hostLink.nsInterface instead."
         )
       ]
       ++ optionals highAssurance [
+        (check (!fromFile)
+          "${p}.securityProfile = \"highAssurance\" rejects wireguard.configFile, because the file is read at run time and cannot be checked when you build. Use wireguard.{privateKeyFile, addresses, peer}."
+        )
         (check (
           !ns.wireguard.allowInsecureKeyMaterial
         ) "${p}.securityProfile = \"highAssurance\" rejects wireguard.allowInsecureKeyMaterial.")
@@ -631,6 +654,9 @@ in
               ns.derived.hostLink.nsInterface
             ]
           ) (lib.attrValues namespaces)
+        ))
+        (unique "Host ports in publishToLocalhost.tcp and publishToLan.tcp (which includes localhost)" (
+          concatMap (ns: map (entry: entry.hostPort) (hostForwards ns)) (lib.attrValues namespaces)
         ))
         (unique "Host-link subnets" (
           concatMap (ns: optional ns.derived.hostLink.enable ns.derived.hostLink.subnetIPv4) (

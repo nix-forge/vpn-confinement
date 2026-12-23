@@ -8,7 +8,8 @@ leaving outside their configured VPN, and to keep the host's real addresses out
 of those services' reach. Host root, the kernel, the NixOS configuration, and
 the WireGuard implementation are trusted.
 
-An ISP can observe the VPN endpoint, timing, and traffic volume. WireGuard does
+An ISP can observe the VPN endpoint, timing, and traffic volume, and the
+endpoint's host name if the provider's file has one. WireGuard does
 not disguise its protocol. This module does not promise anonymity or prevent
 activity inference. The VPN operator and application-level tracking remain
 separate trust concerns. See [WireGuard limitations](https://www.wireguard.com/known-limitations/).
@@ -71,6 +72,8 @@ it with whatever trust it gives local clients. Whatever that application sends
 onward, such as a host proxy's connections, leaves on the host network outside
 the tunnel and the egress policy; see
 [Connections to the host](../reference/security-exceptions.md#connections-to-the-host).
+`publishToLocalhost` and `publishToLan` make every client look local to the
+service: keep its login on for local clients.
 Answering a host connection is not a claim that every byte the application
 produces passes through WireGuard: keep host-facing administration local, or
 protect it with authentication and TLS.
@@ -79,9 +82,9 @@ protect it with authentication and TLS.
 
 Stopping or restarting a managed WireGuard or namespace unit stops or restarts
 its confined services; a remote outage leaves them running with traffic
-stalled. Nothing switches to host networking. A policy change rebuilds the
-namespace instead of editing rules in place, and a failed policy load leaves no
-namespace for services to start in. See
+stalled. Nothing switches to host networking. A policy change replaces the
+rules in one transaction, and a failed load keeps the old ones; at start, a
+failed load leaves no namespace for services to start in. See
 [Lifecycle](./architecture.md#lifecycle).
 
 ## Evidence and non-goals
@@ -92,6 +95,6 @@ IPC path, application bug, or administrator override.
 
 The module does not provide HTTPS inspection, a full application sandbox,
 protection against compromised host root, provider port-forwarding leases, or
-OpenVPN or container backends. Its supported backend is the scripted
-`networking.wireguard.interfaces` on NixOS unstable; the networkd backend
-(`networking.wireguard.useNetworkd`) fails evaluation.
+OpenVPN or container backends. It supports NixOS unstable and the current stable
+release. The networkd backend (`networking.wireguard.useNetworkd`) fails
+evaluation.

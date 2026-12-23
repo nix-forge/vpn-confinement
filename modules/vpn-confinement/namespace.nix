@@ -19,6 +19,8 @@ let
   vpnLib = import ./lib.nix { inherit lib; };
   rulesets = import ./nftables.nix { inherit lib pkgs; };
   namespaces = lib.filterAttrs (_: ns: ns.enable) cfg.namespaces;
+  # The others get their tunnel from config-file.nix.
+  declared = lib.filterAttrs (_: ns: ns.wireguard.configFile == null) namespaces;
   pinned = lib.filterAttrs (_: ns: ns.wireguard.endpointPinning.enable) namespaces;
   hostLinks = lib.filterAttrs (_: ns: ns.derived.hostLink.enable) namespaces;
   vethNames = lib.concatMap (ns: [
@@ -26,8 +28,10 @@ let
     ns.derived.hostLink.nsInterface
   ]) (lib.attrValues hostLinks);
 
-  ip = "${pkgs.iproute2}/bin/ip";
-  nft = "${pkgs.nftables}/bin/nft";
+  ip = lib.getExe' pkgs.iproute2 "ip";
+  nft = lib.getExe pkgs.nftables;
+  mkdir = lib.getExe' pkgs.coreutils "mkdir";
+  sysctl = lib.getExe' pkgs.procps "sysctl";
   netnsUnit = name: "vpn-confinement-netns@${name}.service";
   pinningUnit = name: "vpn-confinement-endpoint-pinning@${name}.service";
   wireguardUnit = ns: "wireguard-${ns.wireguard.interface}.service";
@@ -53,6 +57,27 @@ let
     RemainAfterExit = true;
   };
 
+  # A fixed path, so that a policy change does not change the unit. systemd
+  # then reloads it, and the tunnel and its services keep running.
+  policyPath = name: "vpn-confinement/${name}/policy.nft";
+
+  # nixpkgs starts peers after network-online.target, for endpoints that are
+  # host names. An address needs no network: the peer, and with it every
+  # confined service, would only wait longer at boot.
+  peerUnits = lib.mkMerge (
+    lib.mapAttrsToList (
+      _: ns:
+      lib.genAttrs'
+        (builtins.filter (unit: lib.hasInfix "-peer-" unit && !lib.hasSuffix "-refresh.service" unit) (
+          config.systemd.targets."wireguard-${ns.wireguard.interface}".wants or [ ]
+        ))
+        (
+          unit:
+          nameValuePair (lib.removeSuffix ".service" unit) { after = lib.mkForce [ (wireguardUnit ns) ]; }
+        )
+    ) declared
+  );
+
   netnsService =
     name: ns:
     let
@@ -64,6 +89,7 @@ let
         ${ip} link del ${link.hostInterface} 2>/dev/null || true
       '';
       inNamespace = "${ip} netns exec ${name}";
+      loadPolicy = "${inNamespace} ${nft} -f /etc/${policyPath name}";
     in
     {
       description = "Prepare VPN confinement namespace ${name}";
@@ -76,22 +102,33 @@ let
           "CAP_SYS_ADMIN"
         ];
       };
+      reloadTriggers = [ policy.file ];
+      # The old connections go too: the new rules would let them continue as
+      # established. Ones that are still allowed are picked up again.
+      reload = ''
+        set -eu
+        ${loadPolicy}
+        ${inNamespace} ${lib.getExe' pkgs.conntrack-tools "conntrack"} -F
+      '';
       # postStop (ExecStopPost) also runs after a failed start.
       script = ''
         set -eu
         # Never reuse a namespace left by a failed stop or another tool.
-        ${pkgs.coreutils}/bin/mkdir -p /run/netns
+        ${mkdir} -p /run/netns
         ${ip} netns del ${name} 2>/dev/null || true
         ${ip} netns add ${name}
         ${ip} -n ${name} link set lo up
         ${optionalString (ns.ipv6.mode == "disable") ''
           # Absent when the kernel booted with ipv6.disable=1.
           if [ -d /proc/sys/net/ipv6 ]; then
-            ${inNamespace} ${pkgs.procps}/bin/sysctl -q -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
+            ${inNamespace} ${sysctl} -q -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
           fi
         ''}
         # The policy is loaded before any interface other than lo exists.
-        ${inNamespace} ${nft} -f ${policy.file}
+        ${loadPolicy}
+        # The host lets every group send pings; a new namespace lets none.
+        # Containers may refuse the write, and only ping depends on it.
+        ${inNamespace} ${sysctl} -q -w net.ipv4.ping_group_range="$(${sysctl} -n net.ipv4.ping_group_range)" || true
         ${optionalString link.enable ''
           ${nft} -f ${guard.file}
           ${ip} link del ${link.hostInterface} 2>/dev/null || true
@@ -111,7 +148,9 @@ let
   pinningService =
     name: ns:
     let
-      policy = rulesets.endpoint name ns config.networking.wireguard.interfaces.${ns.wireguard.interface};
+      policy = rulesets.endpoint name ns (
+        config.networking.wireguard.interfaces.${ns.wireguard.interface} or { }
+      );
       source = managedSocketNamespace ns;
       socketNamespace = ns.wireguard.socketNamespace;
     in
@@ -149,71 +188,6 @@ let
       ++ optional ns.wireguard.endpointPinning.enable (pinningUnit name)
       ++ optional (managedSocketNamespace ns != null) (netnsUnit (managedSocketNamespace ns))
     );
-
-  # connectToHost: a socket in the namespace whose connections
-  # systemd-socket-proxyd, in the host namespace, forwards to the same port
-  # on the host's 127.0.0.1.
-  hostProxies = lib.concatLists (
-    lib.mapAttrsToList (
-      name: ns:
-      map (port: {
-        inherit name ns;
-        port = toString port;
-        unit = "vpn-confinement-host@${name}-${toString port}";
-      }) (lib.unique ns.connectToHost.tcp)
-    ) namespaces
-  );
-  hostProxyUnits =
-    make: lib.listToAttrs (map (host: nameValuePair host.unit (make host)) hostProxies);
-  hostProxySocket =
-    host:
-    mkMerge [
-      (bindTo [ (netnsUnit host.name) ])
-      {
-        description = "Host TCP port ${host.port} in VPN confinement namespace ${host.name}";
-        # Listening before the tunnel, and so before confined services.
-        wantedBy = [ (wireguardUnit host.ns) ];
-        before = [
-          (wireguardUnit host.ns)
-          "shutdown.target"
-        ];
-        conflicts = [ "shutdown.target" ];
-        unitConfig.DefaultDependencies = false;
-        socketConfig = {
-          ListenStream = "127.0.0.1:${host.port}";
-          NetworkNamespacePath = "/run/netns/${host.name}";
-        };
-      }
-    ];
-  hostProxyService = host: {
-    description = "Forward namespace ${host.name} connections to host port ${host.port}";
-    # A new namespace needs a new listener; stop with the old one.
-    bindsTo = [ "${host.unit}.socket" ];
-    after = [ "${host.unit}.socket" ];
-    # DynamicUser implies NoNewPrivileges and a read-only file system. Each
-    # proxy has its own user, and the confined services' private /run and
-    # host IPC masks.
-    serviceConfig = vpnLib.ipcSandbox false // {
-      ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd 127.0.0.1:${host.port}";
-      DynamicUser = true;
-      User = "vpnc-host-${builtins.substring 0 12 (builtins.hashString "sha256" host.unit)}";
-      CapabilityBoundingSet = "";
-      PrivateDevices = true;
-      PrivateIPC = true;
-      ProtectProc = "invisible";
-      ProtectHostname = true;
-      RestrictNamespaces = true;
-      MemoryDenyWriteExecute = true;
-      RestrictAddressFamilies = [
-        "AF_UNIX"
-        "AF_INET"
-        "AF_INET6"
-      ];
-      IPAddressAllow = "localhost";
-      IPAddressDeny = "any";
-      SystemCallFilter = [ "@system-service" ];
-    };
-  };
 
   wireguardInterface =
     name: ns:
@@ -264,25 +238,25 @@ in
       (mapAttrs' (
         name: ns: nameValuePair "wireguard-${ns.wireguard.interface}" (wireguardService name ns)
       ) namespaces)
-      (hostProxyUnits hostProxyService)
+      peerUnits
     ];
-    systemd.sockets = hostProxyUnits hostProxySocket;
+    environment.etc = mapAttrs' (
+      name: ns: nameValuePair (policyPath name) { source = (rulesets.namespace name ns).file; }
+    ) namespaces;
     networking.wireguard.interfaces = mapAttrs' (
       name: ns: nameValuePair ns.wireguard.interface (wireguardInterface name ns)
-    ) namespaces;
+    ) declared;
 
     # These veths have module-owned static addresses. Host managers must not
     # add DHCP, IPv4LL or router-discovery configuration to them.
     networking.dhcpcd.denyInterfaces = vethNames;
     networking.networkmanager.unmanaged = map (name: "interface-name:${name}") vethNames;
-    systemd.network.networks = lib.listToAttrs (
-      map (name: {
-        name = "09-vpn-confinement-${name}";
-        value = {
-          matchConfig.Name = name;
-          linkConfig.Unmanaged = true;
-        };
-      }) vethNames
+    systemd.network.networks = lib.genAttrs' vethNames (
+      name:
+      nameValuePair "09-vpn-confinement-${name}" {
+        matchConfig.Name = name;
+        linkConfig.Unmanaged = true;
+      }
     );
   };
 }

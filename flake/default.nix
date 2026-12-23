@@ -1,5 +1,6 @@
 {
   imports = [
+    ./packages.nix
     ./docs.nix
     ./checks.nix
     ./benchmarks.nix

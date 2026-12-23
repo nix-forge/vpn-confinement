@@ -16,32 +16,42 @@ own WireGuard server. Providers that work only through their own app do not.
 
 ## Does it work on stable NixOS?
 
-Only NixOS unstable is supported and tested.
+Yes. NixOS unstable and the current stable release, 26.11, are supported, and the
+same tests run on both. Support for a stable release ends when the next one is
+out.
 
 ## Can I use OpenVPN or Tailscale?
 
-No. The module supports WireGuard through `networking.wireguard.interfaces`.
+No, only WireGuard.
 
 ## Can I keep using systemd-networkd?
 
 Yes, for the rest of the host. Only the WireGuard part must use the scripted
 backend, so keep `networking.wireguard.useNetworkd = false`.
 
-## Can I confine a desktop app or a command?
+## Can I run a single command through the VPN?
 
-Not directly. The module confines systemd services and sockets. See the
-[comparison](../concepts/comparison.md) for a project that does this.
+Yes, with [`vpn-confinement-run`](../guides/run-a-command.md). Desktop apps do
+not work. See the [comparison](../concepts/comparison.md) for a project that runs
+them.
 
 ## Why does it reject my endpoint's host name?
 
-Looking it up would use your normal network and show your ISP which VPN you use.
-Look up the address once with `getent ahostsv4 vpn.example.net` and use that. You can also
-[accept the trade-off](../reference/security-exceptions.md#endpoints).
+Nix options need an IP address, so that the endpoint is fixed when you build.
+Look it up once with `getent ahostsv4 vpn.example.net`, or use
+`wireguard.configFile`, which accepts host names. The host then looks up the name
+outside the tunnel, which shows your ISP
+[which VPN you use](../reference/security-exceptions.md#endpoints).
 
 ## Why can't my LAN reach the web UI?
 
-Published ports are open to programs on the host only. Add a
-[reverse proxy](../guides/web-ui.md#add-a-reverse-proxy).
+`publishToHost` and `publishToLocalhost` are open to programs on the host only.
+Use [`publishToLan`](../guides/web-ui.md#on-your-lan).
+
+## Do changes interrupt running downloads?
+
+Changing ports or the egress policy does not: the new rules are loaded while the
+service runs. Changing the tunnel itself restarts it.
 
 ## Does it slow down my connection?
 

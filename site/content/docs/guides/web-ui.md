@@ -4,60 +4,87 @@ description: Reach a confined service from the host, your LAN or another compute
 ---
 
 A confined service is not reachable from the host by default, not even on
-`localhost`. Publish the port, then put a reverse proxy in front of it.
+`localhost`. Publish the port to the place you want to open it from:
 
-## Publish the port to the host
-
-```nix
-services.vpnConfinement.namespaces.vpn.publishToHost.tcp = [ 8080 ];
-```
-
-This adds a private link between the host and the namespace. Programs on the
-host can now connect to the service at the namespace's address, which
-`sudo vpn-confinement-doctor` prints as `host link`.
-
-The service must listen on that address or on `0.0.0.0`. If it listens on
-`127.0.0.1`, that is the namespace's own loopback, and the host cannot reach it.
-
-## Add a reverse proxy
-
-Read the address from the configuration instead of copying it:
-
-```nix
-{ config, ... }:
-let
-  link = config.services.vpnConfinement.namespaces.vpn.derived.hostLink;
-in
-{
-  services.vpnConfinement.namespaces.vpn.publishToHost.tcp = [ 8080 ];
-
-  services.nginx = {
-    enable = true;
-    virtualHosts."app.example.org".locations."/".proxyPass =
-      "http://${link.nsAddressIPv4}:8080";
-  };
-}
-```
-
-nginx runs on the host, so you decide who can reach it. To serve your LAN, open
-the port in `networking.firewall`, and use authentication and TLS.
-
-To keep the UI on `localhost` only, set the virtual host's `listen` address to
-`127.0.0.1`, as both [recipes](../recipes/qbittorrent.mdx) do. Then use SSH from
-another computer:
-
-```bash
-ssh -L 8080:127.0.0.1:8080 you@your-nixos-host
-```
-
-## Who can connect
-
-| From | Published port | Through the proxy |
+| Open it from | Setting | Address |
 | --- | --- | --- |
-| Programs on the host | Yes | Yes |
-| Your LAN | No | If you allow it |
-| Containers and VMs on the host | No | If you allow it |
-| The VPN side | No | No |
+| The host | `publishToLocalhost.tcp` | `http://localhost:8080` |
+| The host and your LAN | `publishToLan.tcp` | `http://<the host's address>:8080` |
+| Another computer, over SSH | `publishToLocalhost.tcp` | `http://localhost:8080` |
+| A domain name, with TLS | `publishToLocalhost.tcp` and a [reverse proxy](#use-a-reverse-proxy) | `https://app.example.org` |
 
 The service can answer these connections, but cannot open its own to the host
-or LAN. To allow that, see [Reach host services](./host-services.md).
+or the LAN. To allow that, see [Reach host services](./host-services.md).
+
+## On the host
+
+```nix
+services.vpnConfinement.namespaces.vpn.publishToLocalhost.tcp = [ 8080 ];
+```
+
+It does not matter which address the service listens on. If the port is taken on
+the host, pick another one there:
+
+```nix
+services.vpnConfinement.namespaces.vpn.publishToLocalhost.tcp = [
+  { port = 8080; hostPort = 8081; }
+];
+```
+
+To open it from another computer, forward the port over SSH:
+
+```bash
+ssh -L 8080:localhost:8080 you@your-nixos-host
+```
+
+## On your LAN
+
+```nix
+services.vpnConfinement.namespaces.vpn.publishToLan.tcp = [ 8080 ];
+```
+
+This also opens the port in `networking.firewall`. Only private addresses can
+connect, so the port stays closed to the Internet even if the host has a public
+address. To allow fewer clients, list them:
+
+```nix
+services.vpnConfinement.namespaces.vpn.publishToLan.sources = [ "192.168.1.0/24" ];
+```
+
+> **Keep the login on.** Connections reach the service from `127.0.0.1`, both
+> here and with `publishToLocalhost`. Some applications skip the login for
+> local clients: turn that option off, or everyone on the LAN gets in.
+
+The connection is not encrypted. For TLS, use a reverse proxy.
+
+## Use a reverse proxy
+
+Publish the port to localhost and let the proxy on the host decide who can
+connect:
+
+```nix
+services.vpnConfinement.namespaces.vpn.publishToLocalhost.tcp = [ 8080 ];
+
+services.nginx = {
+  enable = true;
+  virtualHosts."app.example.org".locations."/".proxyPass = "http://127.0.0.1:8080";
+};
+```
+
+## When the service must see a real address
+
+With `publishToHost`, programs on the host connect to the namespace's own
+address, without a proxy between them. The service sees the host's address
+instead of `127.0.0.1`. This is also the way to publish UDP:
+
+```nix
+services.vpnConfinement.namespaces.vpn.publishToHost = {
+  tcp = [ 8080 ];
+  udp = [ 5353 ];
+};
+```
+
+`sudo vpn-confinement-doctor` prints the address as `host link`, and Nix code
+can read it from `namespaces.vpn.derived.hostLink.nsAddressIPv4`. The service
+must listen on that address or on `0.0.0.0`. Containers, VMs and the LAN cannot
+use it.

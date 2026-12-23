@@ -22,9 +22,16 @@ journalctl -b -u vpn-confinement-netns@vpn -u wireguard-wg0
 
 ### The tunnel fails to start
 
-`wireguard-wg0` failed and the confined services are stopped. The key file is
-missing, unreadable or not a WireGuard key. Install it as in the
-[quick start](../quick-start.mdx#store-the-private-key), then restart
+`wireguard-wg0` failed and the confined services are stopped. The provider's file
+or the key file is missing, unreadable or has a mistake in it. For a provider
+file, the log names the line:
+
+```bash
+journalctl -b -u vpn-confinement-config@vpn
+```
+
+Correct the file as in the
+[quick start](../quick-start.mdx#save-the-providers-file), then restart
 `wireguard-wg0`.
 
 ### The service runs but has no connection
@@ -32,12 +39,15 @@ missing, unreadable or not a WireGuard key. Install it as in the
 The tunnel is up locally but the server does not answer, so traffic is held
 back. Check the handshake age in the doctor's output. If there is no handshake,
 compare the endpoint, public key and key file with your provider's file. The
-provider may have moved the server to a new address.
+provider may have moved the server to a new address. If the endpoint is a host
+name, the doctor reports whether the host could look it up.
 
 ### Names do not resolve
 
-`dns.servers` is not your provider's resolver, or it is not reachable through
-the tunnel. Copy the `DNS` line from the provider's file.
+The resolver is not your provider's, or it is not reachable through the tunnel.
+With Nix options, copy the `DNS` line from the provider's file into
+`dns.servers`. With a provider file, remove `dns.servers`, which replaces that
+line.
 
 ### The doctor reports a missing pinning or forward table
 
@@ -50,14 +60,29 @@ only that table.
 
 ### The host cannot open the web UI
 
-Either the port is not in `publishToHost.tcp`, or the application listens on
-`127.0.0.1`. It must listen on the namespace address or `0.0.0.0`. See
-[Open a web UI](../guides/web-ui.md).
+The port is not published. Add it to
+[`publishToLocalhost.tcp`](../guides/web-ui.md#on-the-host). If you use
+`publishToHost.tcp`, open the namespace's address instead of `localhost`, and
+make the application listen on that address or `0.0.0.0`.
 
-### The LAN, a container or a VM cannot open the web UI
+### The LAN cannot open the web UI
 
-This is intended. Only programs on the host can use the published port. Run a
-[reverse proxy](../guides/web-ui.md#add-a-reverse-proxy) on the host.
+Add the port to [`publishToLan.tcp`](../guides/web-ui.md#on-your-lan). If it is
+there, the client's address is not in `publishToLan.sources`, which holds the
+private address ranges by default.
+
+### The web UI rejects every host name or client
+
+Some applications check the client's address or the `Host` header. Clients of
+`publishToLocalhost` and `publishToLan` arrive from `127.0.0.1`: allow that
+address, and add the name you type in the browser to the application's list of
+allowed hosts.
+
+### A DNS forwarder on the host times out
+
+Port 53 is published for TCP only, and most forwarders try UDP first. List it in
+`publishToHost.udp` as well, as in the
+[DNS resolver recipe](../recipes/dns-resolver.md).
 
 ### The service cannot reach a host service
 
@@ -76,7 +101,8 @@ Otherwise, move that work to a separate unit that is not confined.
 ### The endpoint is rejected
 
 `endpoint` is a host name. Use its address, from
-`getent ahostsv4 vpn.example.net`.
+`getent ahostsv4 vpn.example.net`, or use `wireguard.configFile`, which accepts
+host names.
 
 ### `networking.wireguard.useNetworkd` must be false
 

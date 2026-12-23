@@ -22,7 +22,10 @@ in
 {
   name = "vpn-confinement-leaks";
 
-  nodes.isp = { pkgs, ... }: {
+  # Workloads for both nodes (tests/tools).
+  defaults = { pkgs, ... }: { _module.args.tools = pkgs.callPackage ../tools/package.nix { }; };
+
+  nodes.isp = { pkgs, tools, ... }: {
     networking.useDHCP = false;
     networking.firewall.enable = false;
     networking.interfaces.eth1 = {
@@ -86,13 +89,13 @@ in
         wantedBy = [ "multi-user.target" ];
         after = [ "wireguard-wg-srv.service" ];
         serviceConfig.ExecStart = lib.concatStringsSep " " [
-          "${pkgs.dnsmasq}/bin/dnsmasq --keep-in-foreground --pid-file= --no-resolv --no-hosts"
+          "${lib.getExe pkgs.dnsmasq} --keep-in-foreground --pid-file= --no-resolv --no-hosts"
           "--bind-dynamic --address=/test/${tunnel.server4} --address=/test/${tunnel.server6}"
         ];
       };
       canary = {
         wantedBy = [ "multi-user.target" ];
-        serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${./canary.py}";
+        serviceConfig.ExecStart = lib.getExe' tools "canary";
       };
       # A restart would truncate a capture, so the test pins each invocation.
       uplink-capture = {
@@ -103,7 +106,7 @@ in
           Restart = "on-failure";
           RestartSec = 1;
           StateDirectory = "capture";
-          ExecStart = "${pkgs.tcpdump}/bin/tcpdump -i eth1 -U -n -Z root -w /var/lib/capture/uplink.pcap";
+          ExecStart = "${lib.getExe pkgs.tcpdump} -i eth1 -U -n -Z root -w /var/lib/capture/uplink.pcap";
         };
       };
       tunnel-capture = {
@@ -112,23 +115,29 @@ in
         bindsTo = [ "wireguard-wg-srv.service" ];
         serviceConfig = {
           StateDirectory = "capture";
-          ExecStart = "${pkgs.tcpdump}/bin/tcpdump -i wg-srv -U -n -Z root -w /var/lib/capture/tunnel.pcap";
+          ExecStart = "${lib.getExe pkgs.tcpdump} -i wg-srv -U -n -Z root -w /var/lib/capture/tunnel.pcap";
         };
       };
     };
     environment.systemPackages = [
       pkgs.nftables
       pkgs.tcpdump
-      (pkgs.writeShellScriptBin "pcap-check" ''exec ${pkgs.python3}/bin/python3 ${./pcap_check.py} "$@"'')
     ];
   };
 
   nodes.client =
-    { nodes, pkgs, ... }:
+    {
+      nodes,
+      pkgs,
+      tools,
+      ...
+    }:
     let
       isp4 = nodes.isp.networking.primaryIPAddress;
       isp6 = nodes.isp.networking.primaryIPv6Address;
-      chatter = name: extra: {
+      httpd = "${lib.getExe pkgs.darkhttpd} ${pkgs.emptyDirectory}";
+      # Reaches tunnel6 only if the namespace tunnels IPv6.
+      chatter = name: tunnel6: {
         wantedBy = [ "multi-user.target" ];
         vpn = {
           enable = true;
@@ -141,11 +150,11 @@ in
           StateDirectory = "chatter-${name}";
           ExecStart = lib.concatStringsSep " " (
             [
-              "${pkgs.python3}/bin/python3 ${./chatter.py}"
-              "--tag ${name} --state /var/lib/chatter-${name}"
-              "--tunnel4 ${tunnel.server4} --isp4 ${isp4} --isp6 ${isp6}"
+              (lib.getExe' tools "chatter")
+              "${name} /var/lib/chatter-${name}"
+              "${isp4} ${isp6} ${tunnel.server4}"
             ]
-            ++ extra
+            ++ tunnel6
           );
         };
       };
@@ -159,8 +168,8 @@ in
         serviceConfig = {
           DynamicUser = true;
           ExecStart = "${pkgs.writeShellScript "web-${name}" ''
-            ${pkgs.python3}/bin/python3 -m http.server 8081 --directory ${pkgs.emptyDirectory} &
-            exec ${pkgs.python3}/bin/python3 -m http.server 8080 --directory ${pkgs.emptyDirectory}
+            ${httpd} --port 8081 &
+            exec ${httpd} --port 8080
           ''}";
         };
       };
@@ -198,7 +207,10 @@ in
         a = {
           wireguard.interface = "wg-a";
           dns.servers = [ tunnel.server4 ];
-          publishToHost.tcp = [ 8080 ];
+          publishToHost = {
+            tcp = [ 8080 ];
+            udp = [ 5300 ];
+          };
           connectToHost.tcp = [ 9000 ];
         };
         b = {
@@ -237,17 +249,32 @@ in
 
       systemd.services = {
         chatter-a = chatter "a" [ ];
-        chatter-b = lib.recursiveUpdate (chatter "b" [ "--tunnel6 ${tunnel.server6}" ]) {
+        chatter-b = lib.recursiveUpdate (chatter "b" [ tunnel.server6 ]) {
           vpn.hardeningProfile = "strict";
         };
         web-a = web "a";
         web-b = web "b";
+        # Echoes on a published (5300) and an unpublished (5301) UDP port.
+        udp-a = {
+          wantedBy = [ "multi-user.target" ];
+          vpn = {
+            enable = true;
+            namespace = "a";
+            restrictBind = true;
+          };
+          serviceConfig = {
+            DynamicUser = true;
+            # Lets the unpublished listener exist: the firewall must block it.
+            SocketBindAllow = [ "udp:5301" ];
+            ExecStart = "${lib.getExe' tools "udp"} echo 5300 5301";
+          };
+        };
         # Host services on loopback: namespace a may reach 9000, never 9001.
         host-local = {
           wantedBy = [ "multi-user.target" ];
           serviceConfig.ExecStart = "${pkgs.writeShellScript "host-local" ''
-            ${pkgs.python3}/bin/python3 -m http.server 9001 --bind 127.0.0.1 --directory ${pkgs.emptyDirectory} &
-            exec ${pkgs.python3}/bin/python3 -m http.server 9000 --bind 127.0.0.1 --directory ${pkgs.emptyDirectory}
+            ${httpd} --port 9001 --addr 127.0.0.1 &
+            exec ${httpd} --port 9000 --addr 127.0.0.1
           ''}";
         };
       };
@@ -263,9 +290,9 @@ in
       environment.systemPackages = [
         pkgs.curl
         pkgs.dig
-        pkgs.python3
         pkgs.nftables
         pkgs.wireguard-tools
+        tools
       ];
     };
 
@@ -275,6 +302,48 @@ in
       isp4 = nodes.isp.networking.primaryIPAddress;
       isp6 = nodes.isp.networking.primaryIPv6Address;
       hostLink = name: nodes.client.services.vpnConfinement.namespaces.${name}.derived.hostLink;
+
+      # tcpdump filters that classify every captured packet.
+      filters =
+        let
+          any = lib.concatStringsSep " or ";
+          hex = octet: lib.fixedWidthString 2 "0" (lib.toHexString (lib.toInt octet));
+          address = "0x" + lib.concatMapStrings hex (lib.splitString "." isp4);
+        in
+        rec {
+          wireguard = "(dst host ${isp4} and udp dst port ${toString port})";
+          # What a client may send on the uplink besides WireGuard.
+          allowed = any [
+            wireguard
+            # Address resolution for the endpoint and the gateway.
+            "arp"
+            # The host kernel answering WireGuard packets for a removed tunnel:
+            # destination unreachable, quoting UDP from the endpoint's port.
+            "(dst host ${isp4} and icmp[0] = 3 and icmp[8] = 0x45 and icmp[17] = 17 and icmp[20:4] = ${address} and icmp[28:2] = ${toString port})"
+            # Router solicitation, neighbor discovery and MLDv2 reports of the
+            # host's own uplink addresses: link-local control, no payload data.
+            "(icmp6 and (ip6[40] = 133 or ip6[40] = 135 or ip6[40] = 136))"
+            "(ip6[6] = 0 and ip6[40] = 58 and ip6[41] = 0 and ip6[48] = 143)"
+          ];
+
+          # Inside the tunnel, resolver traffic may only go to the tunnel's DNS.
+          clients = "(src host ${tunnel.a4} or src host ${tunnel.b4} or src host ${tunnel.b6})";
+          tunnelDns = "(dst port 53 and (dst host ${tunnel.server4} or dst host ${tunnel.server6}))";
+          resolverPorts = "(${
+            any (
+              map (port: "dst port ${toString port}") [
+                53
+                853
+                5353
+                5355
+              ]
+            )
+          })";
+          # A port filter cannot see past IPv6 extension headers, which no
+          # workload sends.
+          hiddenPorts = "(ip6 and not (ip6[6] = 6 or ip6[6] = 17 or ip6[6] = 58))";
+          tunnelLeaks = "${clients} and ((${resolverPorts} and not ${tunnelDns}) or ${hiddenPorts})";
+        };
     in
     ''
       import json, re, time
@@ -415,10 +484,29 @@ in
           assert client.succeed("systemctl show chatter-b -p MainPID --value") == b_pid
 
       with subtest("host links reach only declared ports"):
-          # The switch back restarted web-a; wait for it to listen again.
           client.wait_until_succeeds("curl -sf --max-time 3 http://${(hostLink "a").nsAddressIPv4}:8080 >/dev/null", timeout=30)
           client.succeed("curl -sf --max-time 3 http://${(hostLink "b").nsAddressIPv4}:8080 >/dev/null")
           client.fail("curl -sf --max-time 3 http://${(hostLink "a").nsAddressIPv4}:8081")
+          # UDP: only the published port, only that protocol, and only answers.
+          # The veth counters see packets before the host firewall does.
+          ask = "udp ask ${(hostLink "a").nsAddressIPv4}"
+          client.wait_until_succeeds(f"{ask} 5300 40000 ping | grep -qx ping", timeout=30)
+          client.fail(f"{ask} 5301 40000 ping")
+          client.succeed("ip netns exec a udp ask 127.0.0.1 5301 40000 ping | grep -qx ping")
+          client.fail("curl -sf --max-time 3 http://${(hostLink "a").nsAddressIPv4}:5300")
+          client.succeed(
+              "nft 'add table inet udpveth; add chain inet udpveth seen { type filter hook prerouting priority -300; }';"
+              " nft add rule inet udpveth seen iifname ${(hostLink "a").hostInterface} udp dport 40000 counter;"
+              " nft add rule inet udpveth seen iifname ${(hostLink "a").hostInterface} udp dport 40001 counter"
+          )
+          client.succeed(f"{ask} 5300 40000 'also 40001' | grep -qx 'also 40001'")
+          # A process with CAP_NET_RAW forges a datagram from the host to the
+          # published port; the echo must not reach the host port it names.
+          forge = "ip netns exec a udp forge ${(hostLink "a").hostAddressIPv4} 40001 ${(hostLink "a").nsAddressIPv4} 5300"
+          client.succeed(f"{forge} | grep -qx blocked")
+          client.succeed("sleep 1")
+          answered, unasked = re.findall(r"packets (\d+)", client.succeed("nft list chain inet udpveth seen"))
+          assert int(answered) > 0 and int(unasked) == 0, f"udp to the host: answers {answered}, unasked {unasked}"
           # connectToHost: a reaches host port 9000 at its own 127.0.0.1, and nothing else.
           client.wait_until_succeeds("curl -sf --max-time 3 http://127.0.0.1:9001 >/dev/null")
           client.succeed("ip netns exec a curl -sf --max-time 3 http://127.0.0.1:9000 >/dev/null")
@@ -433,10 +521,10 @@ in
           client.succeed("systemctl restart nscd.service")
           client.wait_until_succeeds("test -S /run/nscd/socket")
           pid = client.succeed("systemctl show chatter-a -p MainPID --value").strip()
-          python = client.succeed("readlink -f $(command -v python3)").strip()
-          inside = f"nsenter -t {pid} -m -n {python} -c"
-          client.succeed(f"{inside} 'import socket; socket.getaddrinfo(\"nscd-restart.test\", 80)'")
-          client.fail(f"{inside} 'import os, sys; sys.exit(not os.path.exists(\"/run/nscd/socket\"))'")
+          tool = lambda name: client.succeed(f"readlink -f $(type -P {name})").strip()
+          inside = f"nsenter -t {pid} -m -n"
+          client.succeed(f"{inside} {tool('getent')} ahosts nscd-restart.test")
+          client.succeed(f"{inside} {tool('bash')} -c '! test -e /run/nscd/socket'")
 
       with subtest("everything the client sent was WireGuard or link control"):
           # Positive controls: unconfined host traffic must show up.
@@ -447,20 +535,25 @@ in
           assert capture_ids() == captures, "a capture restarted and lost packets"
           isp.succeed("systemctl stop uplink-capture tunnel-capture")
           mac = client.succeed("cat /sys/class/net/eth1/address").strip()
-          summary = json.loads(isp.succeed(
-              "pcap-check"
-              " --uplink /var/lib/capture/uplink.pcap --tunnel /var/lib/capture/tunnel.pcap"
-              f" --client-mac {mac} --endpoint ${isp4} --port ${toString port}"
-              " --controls ${control4} ${control6}"
-              " --tunnel-dns ${tunnel.server4} ${tunnel.server6}"
-              " --tunnel-clients ${tunnel.a4} ${tunnel.b4} ${tunnel.b6}"
-          ))
-          print(json.dumps(summary, indent=2))
-          uplink, inside = summary["uplink"], summary["tunnel"]
-          for control in ["control4-tcp", "control6-tcp", "control4-udp"]:
-              assert uplink.get(control, 0) > 0, f"the capture missed the {control} control: {uplink}"
-          assert uplink.get("wireguard", 0) > 0, uplink
-          assert inside.get("dns-to-tunnel-server", 0) > 0, inside
-          assert not summary["leaks"], f"leaks: {summary['leaks']}"
+
+          def packets(capture, bpf):
+              """The captured packets that match a filter, one line each."""
+              return isp.succeed(f"tcpdump -nr /var/lib/capture/{capture}.pcap '{bpf}'").splitlines()
+
+          for name, bpf in [
+              ("TCP over IPv4", "tcp and dst host ${control4}"),
+              ("TCP over IPv6", "tcp and dst host ${control6}"),
+              ("DNS", "udp dst port 53 and dst host ${control4}"),
+              ("WireGuard", "${filters.wireguard}"),
+          ]:
+              assert packets("uplink", f"ether src {mac} and {bpf}"), f"the uplink capture has no {name}"
+          assert packets("tunnel", "${filters.clients} and ${filters.tunnelDns}"), "the tunnel capture has no DNS"
+
+          # The filter must report unconfined traffic: here, the controls.
+          unexplained = f"ether src {mac} and not (${filters.allowed})"
+          controls = "dst host ${control4} or dst host ${control6}"
+          assert packets("uplink", f"{unexplained} and ({controls})"), "the leak filter misses unconfined traffic"
+          leaks = packets("uplink", f"{unexplained} and not ({controls})") + packets("tunnel", "${filters.tunnelLeaks}")
+          assert not leaks, "leaks:\n" + "\n".join(leaks)
     '';
 }

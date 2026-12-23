@@ -41,8 +41,8 @@ The checks run in root-cause order and stop at the first cause that explains
 the rest, so one failure gives one problem:
 
 1. units changing state: rerun in a few seconds;
-2. WireGuard key files: present, owned by root and not readable by others. They
-   are checked with `stat` and never opened;
+2. the provider's file or the WireGuard key files: present, owned by root and
+   not readable by others. They are checked with `stat` and never opened;
 3. the namespace, WireGuard and pinning units are active. A stopped tunnel is
    one problem whose fix starts it and the confined services;
 4. `/run/netns/<name>` exists. If it was deleted outside systemd, running
@@ -57,8 +57,9 @@ the rest, so one failure gives one problem:
 7. each confined service is running unless nothing wants it, its process is in
    the namespace and sees the namespace `resolv.conf` (compared by inode,
    without reading either file);
-8. activation sockets, including the `connectToHost` listeners, are in the
-   namespace and not failed or stopped.
+8. activation sockets, including those of `connectToHost`, `publishToLocalhost`
+   and `publishToLan`, listen on the right side and are not failed or stopped;
+9. endpoints that are host names have been resolved.
 
 The command never reads private or preshared keys, sends no network traffic,
 changes no rule and restarts no unit. Its output contains local network

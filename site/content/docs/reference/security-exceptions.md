@@ -26,8 +26,13 @@ acknowledgement keep warning in `balanced`.
 
 ## Endpoints
 
-Use the provider's IP address in `peer.endpoint`; resolve a hostname once with
-`getent ahostsv4 <host>`.
+With [`wireguard.configFile`](../guides/secrets.md), host names need no
+exception. The host looks them up outside the tunnel, so your ISP can see the
+provider's host name, and pinning limits the encrypted traffic to the addresses
+found. If that matters to you, replace the name in the file with an IP address.
+
+With Nix options, use the provider's IP address in `peer.endpoint`; resolve a
+hostname once with `getent ahostsv4 <host>`.
 
 `wireguard.allowHostnameEndpoints = true` accepts a hostname. The NixOS peer
 units resolve it inside the confinement namespace but with the host's `/run`, so

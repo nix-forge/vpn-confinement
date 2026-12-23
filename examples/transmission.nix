@@ -1,24 +1,14 @@
-# Import together with inputs.vpn-confinement.nixosModules.default.
-# Replace the address, endpoint, public key and DNS with your provider's values.
-{ config, lib, ... }:
-let
-  link = config.services.vpnConfinement.namespaces.downloads.derived.hostLink;
-in
-{
+# Import together with inputs.vpn-confinement.nixosModules.default, and save
+# your provider's WireGuard file at the path of configFile, readable by root only.
+{ config, lib, ... }: {
   services.vpnConfinement.namespaces.downloads = {
-    dns.servers = [ "10.64.0.1" ];
     wireguard = {
       interface = "wg-downloads";
-      privateKeyFile = "/var/lib/vpn-confinement/secrets/vpn-downloads.key";
-      addresses = [ "10.0.0.2/32" ];
-      peer = {
-        # Documentation placeholder, not a usable provider configuration.
-        publicKey = "82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4=";
-        endpoint = "192.0.2.1:51820";
-      };
+      configFile = "/var/lib/vpn-confinement/downloads.conf";
     };
-    # The Web UI is reachable from the host at the derived veth address.
-    publishToHost.tcp = [ 9091 ];
+    # Open the Web UI at http://localhost:9091. Use an SSH tunnel for access
+    # from another computer.
+    publishToLocalhost.tcp = [ 9091 ];
   };
 
   services.transmission = {
@@ -26,15 +16,17 @@ in
     home = "/var/lib/transmission";
     openPeerPorts = false;
     openRPCPort = false;
-    credentialsFile = "/var/lib/vpn-confinement/secrets/transmission-rpc.json";
+    credentialsFile = "/var/lib/vpn-confinement/transmission-rpc.json";
     settings = {
       download-dir = "/var/lib/transmission/Downloads";
       incomplete-dir = "/var/lib/transmission/.incomplete";
       incomplete-dir-enabled = true;
-      rpc-bind-address = link.nsAddressIPv4;
+      # Only the namespace itself can connect; publishToLocalhost does so for
+      # programs on the host.
+      rpc-bind-address = "127.0.0.1";
       rpc-authentication-required = true;
       rpc-whitelist-enabled = true;
-      rpc-whitelist = link.hostAddressIPv4;
+      rpc-whitelist = "127.0.0.1";
       rpc-host-whitelist-enabled = true;
       rpc-host-whitelist = "localhost,127.0.0.1";
       port-forwarding-enabled = false;
@@ -64,29 +56,5 @@ in
         settings.watch-dir-enabled && settings.trash-original-torrent-files
       ) settings.watch-dir
     );
-  };
-
-  # Install the two root-owned 0600 files here before the first activation.
-  # These paths survive reboot. A secret manager may override them with /run paths.
-  systemd.tmpfiles.rules = [
-    "d /var/lib/vpn-confinement 0700 root root -"
-    "d /var/lib/vpn-confinement/secrets 0700 root root -"
-  ];
-
-  # Keep the UI local. Use an SSH tunnel for access from another computer.
-  services.nginx = {
-    enable = true;
-    virtualHosts.transmission = {
-      listen = [
-        {
-          addr = "127.0.0.1";
-          port = 9091;
-        }
-      ];
-      locations."/" = {
-        proxyPass = "http://${link.nsAddressIPv4}:9091";
-        extraConfig = "proxy_set_header Host localhost;";
-      };
-    };
   };
 }

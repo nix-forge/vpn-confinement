@@ -24,9 +24,10 @@ the module.
 
 ## Traffic path
 
-The module uses `networking.wireguard.interfaces`. NixOS creates the WireGuard
-interface in its socket birthplace namespace (the host by default) and moves it
-into `/run/netns/<name>`. The encrypted UDP socket stays in the birthplace. A
+The WireGuard interface is created in its socket birthplace namespace (the host
+by default) and moved into `/run/netns/<name>`. NixOS does this for tunnels
+declared with Nix options, and the module does it for a
+[provider file](#provider-files). The encrypted UDP socket stays in the birthplace. A
 confined service creates ordinary sockets inside the confinement namespace.
 
 Without a host link, the namespace contains loopback and WireGuard. Namespace
@@ -35,14 +36,41 @@ accepted only through the WireGuard interface, subject to DNS and egress policy.
 Connection state is honoured only on that interface, so an established
 connection cannot move to another interface when a route changes.
 
+## Provider files
+
+With `wireguard.configFile`, `vpn-confinement-config@<name>.service` reads the
+file each time the tunnel starts. It is a small Rust program in
+`packages/tunnel/` that runs without privileges or a network. systemd hands it
+the file's contents, and it writes a few files for the units after it: resolvers
+for the namespace, addresses and routes for the interface, and the endpoints
+that pinning allows. Unknown settings stop the tunnel with the line number.
+Commands such as `PostUp` are skipped and noted in the log.
+
+An endpoint that is a host name is looked up by
+`vpn-confinement-endpoints@<name>.service` in the host's namespace. Nothing
+waits for it: the tunnel and the services start without a network, and connect
+once the name resolves. Pinning admits an address before WireGuard uses it. When
+a peer stops answering, the unit looks the name up again and tries the next
+address.
+
 ## Host link
 
-`publishToHost.tcp` or `hostLink.enable` adds a veth pair. The pair is created
-with its namespace end already inside the namespace, after IPv6 is disabled
-there. Namespace input accepts only the host address on published TCP ports, and
-output carries only replies on those connections. The confined side cannot open
-connections to the host or the LAN; for a host TCP service it needs, use
-[`connectToHost`](#connections-to-the-host).
+`publishToHost.tcp`, `publishToHost.udp` or `hostLink.enable` adds a veth pair.
+The pair is created with its namespace end already inside the namespace, after
+IPv6 is disabled there. Namespace input accepts only the host address on
+published ports, each for its own protocol, and output carries only replies on
+those connections. The confined side cannot open connections to the host or the
+LAN; for a host TCP service it needs, use
+[`connectToHost`](#forwarded-ports).
+
+UDP has no connections, so a reply there is a datagram from the published port
+back to the host address and port that last sent to it. Connection tracking
+forgets that pair after a period without traffic (two minutes or less by
+default), and datagrams from either side extend it. Until then the service can
+keep sending to that one host port, even after the client closed it. It can
+reach no other port: with a UDP port published, the namespace drops the host's
+address as a source anywhere but on the host link, so neither a service with
+`CAP_NET_RAW` nor a tunnel peer can forge a flow from the host.
 
 A small nftables table in the host namespace drops forwarded traffic to and from
 the host end of the veth. Only processes on the host itself can reach published
@@ -55,15 +83,27 @@ namespace name. Effective addresses and names are exported read-only under
 `namespaces.<name>.derived.hostLink`. Host network managers are told to leave
 both veth ends unmanaged.
 
-## Connections to the host
+## Forwarded ports
 
-For each `connectToHost.tcp` port, a socket unit listens on `127.0.0.1:<port>`
-inside the namespace and hands each connection to `systemd-socket-proxyd` in the
-host namespace, which connects to the host's `127.0.0.1:<port>`. Each proxy runs
-as its own dynamic user without capabilities, may reach only loopback addresses,
-and gets the confined services' private `/run` and host IPC masks. No route or
-firewall rule changes. What the host application does next is outside the
-module; see
+`connectToHost`, `publishToLocalhost` and `publishToLan` carry single TCP ports
+between the host and the namespace without a network path between them. A systemd
+socket listens on one side and hands each connection to `systemd-socket-proxyd`
+on the other, which connects to `127.0.0.1` there:
+
+| Option | Listens on | Connects to |
+| --- | --- | --- |
+| `connectToHost.tcp` | `127.0.0.1` in the namespace | `127.0.0.1` on the host |
+| `publishToLocalhost.tcp` | `127.0.0.1` and `::1` on the host | `127.0.0.1` in the namespace |
+| `publishToLan.tcp` | every address of the host | `127.0.0.1` in the namespace |
+
+Each proxy runs as its own dynamic user without capabilities, may reach only
+loopback addresses, and gets the confined services' private `/run` and host IPC
+masks. The namespace firewall and the host's routes stay as they are, and the
+host needs no IP forwarding. `publishToLan` opens its ports in
+`networking.firewall`, and the kernel drops packets from clients outside
+`publishToLan.sources` before the proxy sees them.
+
+What a host application does for `connectToHost` is outside the module; see
 [Connections to the host](../reference/security-exceptions.md#connections-to-the-host).
 
 ## Service attachment
@@ -175,14 +215,26 @@ restarting either one stops or restarts them too. Services also start after
 `wireguard-<interface>.target`, so peers and routes are in place. Unit names are
 stable and safe to order against.
 
-A configuration change that alters the policy restarts the namespace unit. That
-stops WireGuard and every confined unit, deletes the namespace, and builds a new
-one with the new policy and empty connection tracking before they restart. Rules
-are never edited in place on a live namespace.
+A configuration change that alters only the firewall policy, such as a new port,
+is loaded into the running namespace. The tunnel and the services keep running,
+except services with `vpn.restrictBind`, whose own unit lists the ports.
+The kernel replaces the whole table in one transaction, so there is no moment
+without rules, and a policy that fails to load leaves the old one in place.
+Connection tracking is emptied afterwards, so every open connection is judged by
+the new rules: allowed ones continue, others stop.
+
+Other changes, such as adding a host link or turning IPv6 on, restart the
+namespace unit. That stops WireGuard and every confined unit, deletes the
+namespace and builds a new one.
 
 A remote outage differs from a stopped unit. WireGuard can stay active while its
 peer is unreachable; applications keep running with traffic stalled, never
-falling back to host networking. Deleting the namespace name outside systemd
+falling back to host networking. The tunnel does not wait for the network at
+boot either: services start with their traffic stalled, and connect when the
+network is up. This does not cover tunnels with
+`wireguard.allowHostnameEndpoints`, which need name resolution to start.
+
+Deleting the namespace name outside systemd
 also differs: a running process keeps the namespace and its firewall.
 
 Socket units use explicit shutdown ordering instead of the usual early
@@ -192,7 +244,8 @@ separate stop followed by a start does not revive every stopped application.
 ## Endpoints and pinning
 
 Endpoint pinning is on by default unless `wireguard.allowHostnameEndpoints` is
-set, and needs a literal IP endpoint on every peer. It restricts the marked,
+set. Tunnels in Nix options need a literal IP endpoint on every peer; with a
+provider file, pinning follows the names it resolves. It restricts the marked,
 encrypted WireGuard UDP traffic in the birthplace namespace to the configured
 endpoints. Pinning does not hide the endpoint or traffic patterns and is no
 defense against host root.
@@ -213,7 +266,9 @@ ordered after and bound to that namespace's unit.
 Under `modules/vpn-confinement/`: `options.nix` declares options and `derived.*`
 values, `types.nix` holds option types, `lib.nix` pure address and rendering
 helpers, `namespace.nix` the namespace, pinning and WireGuard units,
+`config-file.nix` tunnels from a provider file, `proxies.nix` the forwarded
+ports, `run.nix` the `vpn-confinement-run` command,
 `nftables.nix` the rendered policy, `units.nix` the service and socket
 integration, `service-audit.nix` command, capability and socket analysis,
-`assertions.nix` cross-option checks, and `doctor.nix` with `doctor.py` the
-diagnostic command. The test layout is described in [Contributing](../project/contributing.md#test-layout).
+`assertions.nix` cross-option checks, and `doctor.nix` the configuration of the
+diagnostic command, a Rust program in `packages/doctor/`. The test layout is described in [Contributing](../project/contributing.md#test-layout).

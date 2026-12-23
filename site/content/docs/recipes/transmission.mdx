@@ -3,9 +3,9 @@ title: Transmission
 description: Downloads through the VPN, authenticated web UI on localhost.
 ---
 
-Transmission runs in the VPN namespace. nginx runs on the host and serves the
-web UI at `127.0.0.1:9091`. The UI needs a username and password, and is not
-exposed to your LAN or the VPN.
+Transmission runs in the VPN namespace, and its web UI opens at
+`http://localhost:9091` on the host. The UI needs a username and password, and
+is not exposed to your LAN or the VPN.
 
 <Steps>
 <Step>
@@ -19,26 +19,23 @@ save this file next to your configuration and import it:
   ../../../../examples/transmission.nix
 </include>
 
-Replace the DNS server, address, public key and endpoint with the values from
-your provider's WireGuard file.
-
 </Step>
 <Step>
 
 ### Install the secrets
 
-Two files stay outside your repository and the Nix store: the WireGuard private
-key and the web UI login.
+Two files stay outside your repository and the Nix store: your provider's
+WireGuard file and the web UI login.
 
 ```bash
-sudo install -d -m 0700 /var/lib/vpn-confinement/secrets
-sudo install -m 0600 /dev/null /var/lib/vpn-confinement/secrets/vpn-downloads.key
-sudo install -m 0600 /dev/null /var/lib/vpn-confinement/secrets/transmission-rpc.json
-sudoedit /var/lib/vpn-confinement/secrets/vpn-downloads.key
-sudoedit /var/lib/vpn-confinement/secrets/transmission-rpc.json
+sudo install -d -m 0700 /var/lib/vpn-confinement
+sudo install -m 0600 /dev/null /var/lib/vpn-confinement/downloads.conf
+sudo install -m 0600 /dev/null /var/lib/vpn-confinement/transmission-rpc.json
+sudoedit /var/lib/vpn-confinement/downloads.conf
+sudoedit /var/lib/vpn-confinement/transmission-rpc.json
 ```
 
-Paste the `PrivateKey` value into the first. Put your login in the second:
+Paste the provider's file into the first. Put your login in the second:
 
 ```json title="transmission-rpc.json"
 {
@@ -57,11 +54,11 @@ sudo nixos-rebuild switch
 sudo vpn-confinement-doctor downloads
 ```
 
-Open [the web UI](http://127.0.0.1:9091/transmission/web/). From another
+Open [the web UI](http://localhost:9091/transmission/web/). From another
 computer, forward the port over SSH and open the same address there:
 
 ```bash
-ssh -L 9091:127.0.0.1:9091 you@your-nixos-host
+ssh -L 9091:localhost:9091 you@your-nixos-host
 ```
 
 </Step>
@@ -96,9 +93,9 @@ See [Accept incoming connections](../guides/incoming-ports.md) for the details.
   own root directory, `/run/transmission`, and evaluation warns that such a
   directory could contain host sockets. This is expected here. To accept it, set
   `vpn.allowHostSockets = true` on the service.
-- **Changing secrets.** After replacing the key, restart
+- **Changing secrets.** After replacing the provider file, restart
   `wireguard-wg-downloads`. After changing the login, restart `transmission`.
 - **Downloads** are in `/var/lib/transmission/Downloads`. Give other services
   access through a group, not by making the directory world-readable.
-- **Impermanence.** If `/var/lib` does not survive reboots, keep the secrets
-  directory on persistent storage.
+- **Impermanence.** If `/var/lib` does not survive reboots, keep
+  `/var/lib/vpn-confinement` on persistent storage.

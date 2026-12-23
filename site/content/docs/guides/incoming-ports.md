@@ -26,5 +26,5 @@ Everything else arriving through the tunnel stays blocked.
 - **Do not open the port in `networking.firewall`.** That is the host's
   firewall, and this traffic never passes through it.
 
-This is separate from `publishToHost.tcp`, which lets the host reach a
-[web UI](./web-ui.md).
+To reach a [web UI](./web-ui.md) from the host or your LAN, use the
+`publishTo…` options instead.
