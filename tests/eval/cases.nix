@@ -491,6 +491,12 @@ in
           bounding-reset = {
             service.serviceConfig.CapabilityBoundingSet = [ "" ];
           };
+          # Bind sources under /run are fine unless they are host IPC.
+          bind-staging.service.serviceConfig.BindPaths = [ "/run/staging/media:/media" ];
+          bind-host-ipc = {
+            service.serviceConfig.BindReadOnlyPaths = [ "/run/nscd:/x" ];
+            expect = [ "BindReadOnlyPaths=/run/nscd:/x" ];
+          };
           new-privileges = {
             service.serviceConfig.NoNewPrivileges = false;
             expect = [ "NoNewPrivileges" ];
@@ -722,9 +728,50 @@ in
           };
           noWarn = [ "" ];
         };
-        runtime-resolver = {
-          service.vpn.hostRuntimePaths = [ "/run/nscd" ];
-          expect = [ "reaches the host resolver" ];
+        runtime-refused = {
+          service.vpn.hostRuntimePaths = [
+            "/run/nscd"
+            "/run/docker.sock"
+            "/run/user/1000"
+          ];
+          expect = [ "includes /run/nscd, /run/docker.sock, /run/user/1000, which reaches" ];
+        };
+        runtime-writable = {
+          service.serviceConfig.PIDFile = "/run/runtime-writable.pid";
+          warn = [
+            ''systemd.services.runtime-writable.serviceConfig.RuntimeDirectory = [ "runtime-writable" ];''
+          ];
+        };
+        bind-listed-again = {
+          service.serviceConfig = {
+            BindPaths = [ "/run/bind-listed-again/intake:/intake" ];
+            ReadWritePaths = [ "/run/bind-listed-again/intake" ];
+          };
+          warn = [ "lists the bind sources /run/bind-listed-again/intake in ReadWritePaths" ];
+          noWarn = [
+            "names /run"
+            "writes /run"
+          ];
+        };
+        runtime-host-command = {
+          service = {
+            serviceConfig.ExecStartPre = "+${bin "rm"} -f /run/runtime-host-command.stale";
+            environment.PATH = lib.mkForce "/run/wrappers/bin";
+          };
+          noWarn = [ "names /run" ];
+        };
+        # Any of these would replace the private /run with the host's.
+        run-read-write = {
+          service.serviceConfig.ReadWritePaths = [ "/run" ];
+          expect = [ "ReadWritePaths mounts /run over the private /run" ];
+        };
+        run-bind = {
+          service.serviceConfig.BindPaths = [ "/run" ];
+          expect = [ "BindPaths mounts /run over the private /run" ];
+        };
+        run-bind-read-only = {
+          service.serviceConfig.BindReadOnlyPaths = [ "/run:/run" ];
+          expect = [ "BindReadOnlyPaths mounts /run:/run over the private /run" ];
         };
         # The command comes from a packaged unit the check cannot see.
         packaged = {
@@ -843,6 +890,33 @@ in
             "NetworkNamespacePath"
             "JoinsNamespaceOf"
           ];
+        };
+        # nixpkgs binds the host's /run into Transmission's root directory;
+        # the example removes it.
+        transmission-nixpkgs = {
+          anchor = "systemd.services.transmission";
+          module = {
+            services.transmission.enable = true;
+            systemd.services.transmission.vpn = {
+              enable = true;
+              namespace = "vpnapps";
+              allowPrivilegedCommands = true;
+            };
+          };
+          expect = [ "BindPaths mounts /run over the private /run" ];
+        };
+        socket-run = {
+          anchor = "systemd.sockets.socket-run";
+          module = lib.recursiveUpdate (mkService "socket-run" { }) {
+            systemd.sockets.socket-run = hostSocket // {
+              vpn = {
+                enable = true;
+                namespace = "vpnapps";
+              };
+              socketConfig.ReadOnlyPaths = [ "/var/run/" ];
+            };
+          };
+          expect = [ "ReadOnlyPaths mounts /var/run/ over the private /run" ];
         };
         # Namespace names reach unit names and paths; pure.nix tests the pattern.
         bad-name = {

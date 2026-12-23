@@ -343,8 +343,9 @@ lib.concatLists [
         "/run/dbus/system_bus_socket"
         "-/run/nscd/socket"
         "/run:/hostrun"
-        # Only the sandbox's own binds may reach into the private /run.
-        "/run/postgresql:/srv/postgresql"
+        # /run itself, and host IPC under it.
+        "/run/nscd:/x"
+        "/run/docker.sock:/srv/docker.sock"
         "/run:/run"
         "/var/run:/run"
         "/nix/var/nix/daemon-socket:/srv/nix"
@@ -376,21 +377,47 @@ lib.concatLists [
         "/etc/ssl/certs"
         "/nix/store/x-resolv:/run/systemd/resolve/stub-resolv.conf"
         "/run/postgresql"
+        # Other sources under /run: staging directories and secrets.
+        "/run/postgresql:/srv/postgresql"
+        "/run/staging/media:/media"
+        "-/run/secrets/token:/etc/app/token"
       ];
     }
   ))
   # /run paths a service names, and which of them its private /run shows.
   (expect "runtimeReferences"
     (service: audit.runtimeReferences service.environment service.serviceConfig)
-    [ "/run/a/b" "/run/c" "/run/d" "/run/p.pid" ]
+    [
+      {
+        field = "environment.A";
+        path = "/run/a/b";
+      }
+      {
+        field = "PIDFile";
+        path = "/run/p.pid";
+      }
+      {
+        field = "ExecStart";
+        path = "/run/c";
+      }
+      {
+        field = "ExecStart";
+        path = "/run/d";
+      }
+    ]
     [
       {
         environment = {
           A = "/run/a/b";
           B = null;
+          PATH = "/run/wrappers/bin";
         };
         serviceConfig = {
-          ExecStart = "-/var/run/c:%t/d /nix/store/x-run/run/e ./run/f";
+          ExecStart = [
+            "-/var/run/c:%t/d /nix/store/x-run/run/e ./run/f"
+            "-+/run/host-only"
+          ];
+          Environment = [ "PATH=/run/wrappers/bin" ];
           PIDFile = "/run/p.pid";
           EnvironmentFile = "/run/secrets/env";
           LoadCredential = "key:/run/secrets/key";
@@ -398,6 +425,48 @@ lib.concatLists [
       }
     ]
   )
+  # Settings that would replace the private /run, in any spelling.
+  (lib.concatLists (
+    lib.mapAttrsToList
+      (key: values: expect key (value: audit.runOverlays { ${key} = value; } != [ ]) true values)
+      {
+        ReadWritePaths = [
+          "/run"
+          "-/run/"
+          "/var/run"
+          "/run/."
+          "%t"
+          "\"/run\""
+        ];
+        ReadOnlyPaths = [ "+/run" ];
+        ExecPaths = [ "/run" ];
+        NoExecPaths = [ "//run//" ];
+        InaccessiblePaths = [ "-/run" ];
+        BindPaths = [
+          "/run"
+          "/srv/run:/run"
+        ];
+        BindReadOnlyPaths = [
+          "/run:/run"
+          "-/var/run:/run:rbind"
+          "/x:/run/./"
+        ];
+      }
+  ))
+  (lib.concatLists (
+    lib.mapAttrsToList
+      (key: values: expect key (value: audit.runOverlays { ${key} = value; } != [ ]) false values)
+      {
+        ReadWritePaths = [
+          "/run/app"
+          "/runtime"
+          "/var/lib/run"
+        ];
+        BindPaths = [ "/run:/srv/run" ];
+        BindReadOnlyPaths = [ "/run/postgresql" ];
+        TemporaryFileSystem = [ "/run" ];
+      }
+  ))
   (
     let
       visible = audit.runtimeVisible {

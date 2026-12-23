@@ -85,7 +85,13 @@ The baseline sandbox for every confined service:
   Podman, containerd, libvirt), Avahi, Tailscale, NetworkManager and dhcpcd
   are all out of reach, also when their daemon starts after the service or
   recreates its socket. `dns.allowHostResolverIPC` binds the system bus, nscd
-  and the systemd-resolved socket back;
+  and the systemd-resolved socket back. `/run/current-system` and
+  `/run/opengl-driver` are captured when the service starts: restart it after
+  a switch that changes them, such as a GPU driver update. Evaluation rejects,
+  in every profile, a `BindPaths`, `BindReadOnlyPaths`, `ReadWritePaths`,
+  `ReadOnlyPaths`, `ExecPaths`, `NoExecPaths` or `InaccessiblePaths` entry
+  whose destination is `/run` itself: systemd keeps one mount per path and
+  would drop the private `/run` for it;
 - makes the Nix daemon socket, the Incus and LXD state directories and the
   NetworkManager and dhcpcd state inaccessible;
 - adds `AF_UNIX`, `AF_INET` and, when IPv6 is tunnelled, `AF_INET6` to

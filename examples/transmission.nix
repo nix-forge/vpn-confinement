@@ -52,13 +52,17 @@ in
     # nixpkgs also binds the host's /run, which would replace the private
     # /run that keeps nscd, the system bus and other host sockets out of
     # reach. Bind only the directories the daemon writes.
+    # The list repeats nixpkgs' own, without "/run".
     serviceConfig.BindPaths = lib.mkForce (
       with config.services.transmission;
       [
         "${home}/.config/transmission-daemon"
         settings.download-dir
-        settings.incomplete-dir
       ]
+      ++ lib.optional settings.incomplete-dir-enabled settings.incomplete-dir
+      ++ lib.optional (
+        settings.watch-dir-enabled && settings.trash-original-torrent-files
+      ) settings.watch-dir
     );
   };
 

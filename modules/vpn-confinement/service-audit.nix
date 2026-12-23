@@ -152,6 +152,31 @@ let
   # Regular log and state files; anything else may be a host socket.
   logPath = path: builtins.match "/var/(log|lib)/.+" path != null && !unclear path;
 
+  # Host paths under /run that act for a service outside the namespace:
+  # resolvers, service and session managers, container engines, network
+  # managers and namespaces. Neither vpn.hostRuntimePaths nor a bind source
+  # may overlap them.
+  hostIPC = map (name: "/run/${name}") [
+    "systemd"
+    "nscd"
+    "dbus"
+    "user"
+    "avahi-daemon"
+    "docker"
+    "docker.sock"
+    "containerd"
+    "podman"
+    "libvirt"
+    "incus"
+    "lxd"
+    "tailscale"
+    "netns"
+    "wpa_supplicant"
+    "NetworkManager"
+    "dhcpcd"
+    "resolvconf"
+  ];
+
   serviceMatches =
     name: service: target:
     target == "${name}.service"
@@ -240,23 +265,38 @@ in
   inherit capabilities;
 
   # Paths under /run that a service names in its environment, commands and
-  # path settings (%t is /run for system units). PID 1 reads EnvironmentFile
-  # and LoadCredential sources on the host, so they are not listed.
+  # path settings (%t is /run for system units), as { field; path; }. PID 1
+  # reads EnvironmentFile and LoadCredential sources on the host and runs
+  # "+" commands outside the sandbox, so they are not listed. PATH is
+  # skipped: NixOS adds /run/wrappers/bin to every service.
   runtimeReferences =
     environment: serviceConfig:
     let
-      values =
-        lib.attrValues environment
-        ++ lib.concatMap (field: toList (serviceConfig.${field} or [ ])) (
-          commandFields
-          ++ [
-            "Environment"
-            "ReadWritePaths"
-            "ReadOnlyPaths"
-            "PIDFile"
-            "WorkingDirectory"
-          ]
-        );
+      sandboxed = command: !lib.hasInfix "+" (builtins.head (builtins.split "[^-@:!|+]" command));
+      fields =
+        lib.mapAttrsToList (name: value: {
+          field = "environment.${name}";
+          values = toList value;
+        }) (removeAttrs environment [ "PATH" ])
+        ++
+          map
+            (field: {
+              inherit field;
+              values = builtins.filter (value: field != "Environment" || !lib.hasPrefix "PATH=" value) (
+                map toString (toList (serviceConfig.${field} or [ ]))
+              );
+            })
+            [
+              "Environment"
+              "ReadWritePaths"
+              "ReadOnlyPaths"
+              "PIDFile"
+              "WorkingDirectory"
+            ]
+        ++ map (field: {
+          inherit field;
+          values = builtins.filter sandboxed (map toString (toList (serviceConfig.${field} or [ ])));
+        }) commandFields;
       found =
         text:
         map (match: "/run/${builtins.elemAt match 2}") (
@@ -265,7 +305,69 @@ in
           )
         );
     in
-    lib.unique (lib.concatMap (value: found (toString value)) (builtins.filter (v: v != null) values));
+    lib.unique (
+      lib.concatMap (
+        entry:
+        map (path: {
+          inherit (entry) field;
+          inherit path;
+        }) (lib.concatMap (value: found (toString value)) (builtins.filter (v: v != null) entry.values))
+      ) fields
+    );
+
+  # Settings whose destination is /run itself. systemd keeps one mount per
+  # path, and a bind, an access mode or a mask outranks a tmpfs, so any of
+  # these replaces the private /run and leaves the host's in place.
+  runOverlays =
+    settings:
+    let
+      bindKeys = [
+        "BindPaths"
+        "BindReadOnlyPaths"
+      ];
+      destination =
+        key: entry:
+        let
+          # Prefixes, quotes, "src:dst[:opts]", %t, "." parts and slashes.
+          plain = lib.replaceStrings [ "\"" "'" ] [ "" "" ] (
+            builtins.head (builtins.match "[-+]*(.*)" entry)
+          );
+          parts = lib.splitString ":" plain;
+          target =
+            if lib.elem key bindKeys then builtins.elemAt (parts ++ [ (builtins.head parts) ]) 1 else plain;
+          expanded = if lib.hasPrefix "%t" target then "/run" + lib.removePrefix "%t" target else target;
+          components = builtins.filter (part: part != "" && part != ".") (lib.splitString "/" expanded);
+        in
+        canonical ("/" + concatStringsSep "/" components);
+    in
+    lib.concatMap
+      (
+        key:
+        map (entry: { inherit key entry; }) (
+          builtins.filter (entry: destination key entry == "/run") (systemdWords (settings.${key} or [ ]))
+        )
+      )
+      (
+        bindKeys
+        ++ [
+          "ReadWritePaths"
+          "ReadOnlyPaths"
+          "ExecPaths"
+          "NoExecPaths"
+          "InaccessiblePaths"
+        ]
+      );
+
+  # Whether path overlaps host IPC under /run, in either direction.
+  hostIPCOverlap = path: builtins.any (ipc: within ipc path || within path ipc) hostIPC;
+
+  # Canonical sources of a service's BindPaths and BindReadOnlyPaths.
+  bindSources =
+    serviceConfig:
+    map (entry: canonical (builtins.head (lib.splitString ":" (lib.removePrefix "-" entry)))) (
+      systemdWords (serviceConfig.BindPaths or [ ])
+      ++ systemdWords (serviceConfig.BindReadOnlyPaths or [ ])
+    );
 
   # Whether a service sees path under its private /run: it lies in one of
   # the given bind destinations, its RuntimeDirectory or its credentials.
@@ -392,16 +494,16 @@ in
         match != null && !logPath (builtins.elemAt match 1);
       masked = map canonical (
         map (lib.removePrefix "-") (sandbox.InaccessiblePaths or [ ])
-        ++ map (entry: builtins.head (lib.splitString ":" entry)) (sandbox.TemporaryFileSystem or [ ])
+        ++ hostIPC
         # /proc/<pid>/root and /dev/fd reach other processes' files.
         ++ [
           "/proc"
           "/dev/fd"
         ]
       );
-      # A bind exposes a masked path when its source lies under one, or
-      # contains one and is mounted elsewhere. Deeper masks still apply to a
-      # bind onto its own path.
+      # A bind exposes a host IPC path when its source is /run itself, lies
+      # under a masked path, or contains one and is mounted elsewhere. Other
+      # sources under /run, such as secrets or staging directories, are fine.
       unmasks =
         entry:
         let
@@ -412,6 +514,7 @@ in
         !lib.elem entry (sandbox.BindReadOnlyPaths or [ ])
         && (
           unclear source
+          || source == "/run"
           || builtins.any (mask: within mask source || (within source mask && target != source)) masked
         );
     in

@@ -98,12 +98,13 @@ These hand the service a host connection that the namespace does not control:
   can be a host Unix socket. Targets under those two are
   not checked further, though one in a directory the service can write could
   be replaced with a link to a socket;
-- `BindPaths` or `BindReadOnlyPaths` whose source lies under a path the module
-  hides, such as anything under `/run` (`/var/run` counts as `/run`), the Nix
-  daemon socket or the Incus state directory, or under `/proc` or `/dev/fd`,
-  whose paths can lead back to host files. A bind of `/run` onto itself
-  replaces the private `/run` with the host's. List the host paths under `/run`
-  that the service needs in `vpn.hostRuntimePaths` instead;
+- `BindPaths` or `BindReadOnlyPaths` whose source is `/run` itself, overlaps
+  host IPC under it (the paths [`vpn.hostRuntimePaths`](#host-runtime-paths)
+  rejects; `/var/run` counts as `/run`), lies under the Nix daemon socket or
+  the Incus state directory, or under `/proc` or `/dev/fd`, whose paths can
+  lead back to host files. Other sources under `/run`, such as staging
+  directories or secrets, are fine. Any mount whose destination is `/run`
+  itself fails evaluation in every profile;
 - any of the paths above written with quotes, C escapes such as `\x2f`,
   specifiers such as `%t`, or `//`, `.` and `..` parts: systemd decodes these,
   and the check does not;
@@ -122,11 +123,26 @@ systemd.services.myapp.vpn.hostRuntimePaths = [ "/run/postgresql" ];
 Unix sockets in these paths stay connectable, and the daemon behind them acts
 outside the namespace: list only what the service needs, and only daemons that
 make no outbound connections for it. Prefer a directory to a socket file. The
-bind keeps the directory or file the host had when the service started; if the
-host deletes and recreates it, the service sees the old one, without the new
-socket, until it restarts. A missing path fails the start. Evaluation rejects
-`/run/systemd`, `/run/nscd` and `/run/dbus`, and the doctor lists every entry
-as an exception.
+bind keeps the directory or file the host had when the service started. A
+daemon that recreates its directory on restart, as PostgreSQL, MySQL and Redis
+do with `RuntimeDirectory`, leaves the service on the old, empty one until it
+restarts, and a missing path fails the start. Order the service after the unit
+that provides the path, with `bindsTo` or `partOf`:
+
+```nix
+systemd.services.myapp = {
+  after = [ "postgresql.service" ];
+  bindsTo = [ "postgresql.service" ];
+};
+```
+
+Evaluation rejects paths that overlap host resolvers, service and session
+managers, container engines, network managers and namespaces: `/run/systemd`,
+`/run/nscd`, `/run/dbus`, `/run/user`, `/run/avahi-daemon`, `/run/docker`,
+`/run/docker.sock`, `/run/containerd`, `/run/podman`, `/run/libvirt`,
+`/run/incus`, `/run/lxd`, `/run/tailscale`, `/run/netns`,
+`/run/wpa_supplicant`, `/run/NetworkManager`, `/run/dhcpcd` and
+`/run/resolvconf`. The doctor lists every entry as an exception.
 
 ### What `servicePolicy = "enforced"` checks
 

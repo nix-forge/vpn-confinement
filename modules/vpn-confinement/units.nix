@@ -168,9 +168,14 @@ let
             otherwise empty /run, such as a database socket directory or a
             secret. Unix sockets in them stay connectable, and whatever
             listens there acts outside the namespace: list only what the
-            service needs. A missing path fails the start. The bind keeps the
-            directory the host had at start; if the host deletes and recreates
-            it, restart the service. Prefer a directory to a socket file.
+            service needs. Host resolver, service manager, container engine
+            and network manager paths are rejected. Prefer a directory to a
+            socket file. The bind keeps the directory the host had at start,
+            so a daemon that recreates it on restart (a RuntimeDirectory, as
+            PostgreSQL, MySQL and Redis use) leaves the service on the old,
+            empty one; a missing path fails the start. Order the service
+            after the unit that provides the path, with bindsTo or partOf, so
+            it starts after and restarts with it.
           '';
         };
         restrictBind = mkOption {
