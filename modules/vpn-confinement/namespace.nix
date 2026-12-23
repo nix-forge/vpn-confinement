@@ -191,7 +191,8 @@ let
     bindsTo = [ "${host.unit}.socket" ];
     after = [ "${host.unit}.socket" ];
     # DynamicUser implies NoNewPrivileges and a read-only file system. Each
-    # proxy has its own user, and the confined services' host IPC masks.
+    # proxy has its own user, and the confined services' private /run and
+    # host IPC masks.
     serviceConfig = vpnLib.ipcSandbox false // {
       ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd 127.0.0.1:${host.port}";
       DynamicUser = true;

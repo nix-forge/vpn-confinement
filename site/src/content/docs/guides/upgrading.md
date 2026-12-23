@@ -7,6 +7,45 @@ This page lists changes that can alter or break an existing configuration,
 newest first. Rebuild with `nixos-rebuild build` and read every evaluation
 warning before switching.
 
+## Private `/run` (after commit `a043ebf`)
+
+- Confined services and `connectToHost` proxies get an empty read-only `/run`
+  instead of an empty `/run/systemd` and a list of masked host sockets. The
+  masks did not survive a host daemon that deletes and recreates its socket
+  directory: after `systemctl restart nscd`, a running confined service could
+  resolve names through the host resolver. The service still sees its own
+  `RuntimeDirectory`, its credentials, the journal and notify sockets,
+  `/run/current-system` and `/run/opengl-driver`. The last two are captured
+  when the service starts; restart it after a switch that changes them, such
+  as a GPU driver update.
+- A service that uses a host socket or file under `/run`, such as
+  `/run/postgresql` or a secret under `/run/secrets`, now fails at the point
+  of use. List it in `systemd.services.<name>.vpn.hostRuntimePaths`; it is
+  bound read-only, and a missing path fails the start. Evaluation warns, with
+  the line to add, when a service names a `/run` path in its environment,
+  commands, `PIDFile`, `WorkingDirectory` or `ReadWritePaths` that it will
+  not see. A path bound there keeps the directory the host had when the
+  service started; order the service after the unit that provides it, with
+  `bindsTo` or `partOf`, so it restarts when the host recreates it.
+- `BindPaths` and `BindReadOnlyPaths` sources under `/run` keep working, such
+  as staging directories or `/run/secrets` files. A source that is `/run`
+  itself or overlaps host IPC (the paths `vpn.hostRuntimePaths` rejects)
+  counts as a [host socket](../security-exceptions/#host-sockets). A bind
+  source repeated in `ReadWritePaths` or `ReadOnlyPaths` no longer exists in
+  the service's `/run`; evaluation warns, and the entry can go, since the bind
+  already sets the access mode.
+- Breaking: evaluation fails, in every profile and without an exception, when
+  `BindPaths`, `BindReadOnlyPaths`, `ReadWritePaths`, `ReadOnlyPaths`,
+  `ExecPaths`, `NoExecPaths` or `InaccessiblePaths` of a confined unit mounts
+  something at `/run` itself: systemd would drop the private `/run` and expose
+  the host's. The nixpkgs Transmission module binds `/run`, so a confined
+  `services.transmission` fails until its `BindPaths` is replaced; copy the
+  override from the [example](../transmission/).
+- `vpn.hostRuntimePaths` rejects resolver, service manager, session, container
+  engine, network manager and namespace paths (`/run/systemd`, `/run/nscd`,
+  `/run/dbus`, `/run/user`, `/run/docker.sock` and others);
+  `dns.allowHostResolverIPC` binds the resolver sockets instead.
+
 ## Hardening rework (after commit `107eeb7`)
 
 ### Defaults that changed

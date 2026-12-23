@@ -82,6 +82,10 @@ let
                 map (option: "${service}: vpn.${option}") (
                   builtins.filter (option: unit.vpn.${option}) audit.exceptionFlags
                 )
+                ++ map (
+                  path:
+                  "${service}: vpn.hostRuntimePaths ${path}: a host path under /run, reachable outside the namespace"
+                ) unit.vpn.hostRuntimePaths
               ) services
             );
         }

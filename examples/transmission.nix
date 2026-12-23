@@ -1,6 +1,6 @@
 # Import together with inputs.vpn-confinement.nixosModules.default.
 # Replace the address, endpoint, public key and DNS with your provider's values.
-{ config, ... }:
+{ config, lib, ... }:
 let
   link = config.services.vpnConfinement.namespaces.downloads.derived.hostLink;
 in
@@ -42,11 +42,28 @@ in
       peer-port = 51413;
     };
   };
-  systemd.services.transmission.vpn = {
-    enable = true;
-    hardeningProfile = "strict";
-    # nixpkgs runs a root (+) ExecStartPre that prepares the state directory.
-    allowPrivilegedCommands = true;
+  systemd.services.transmission = {
+    vpn = {
+      enable = true;
+      hardeningProfile = "strict";
+      # nixpkgs runs a root (+) ExecStartPre that prepares the state directory.
+      allowPrivilegedCommands = true;
+    };
+    # nixpkgs also binds the host's /run, which would replace the private
+    # /run that keeps nscd, the system bus and other host sockets out of
+    # reach. Bind only the directories the daemon writes.
+    # The list repeats nixpkgs' own, without "/run".
+    serviceConfig.BindPaths = lib.mkForce (
+      with config.services.transmission;
+      [
+        "${home}/.config/transmission-daemon"
+        settings.download-dir
+      ]
+      ++ lib.optional settings.incomplete-dir-enabled settings.incomplete-dir
+      ++ lib.optional (
+        settings.watch-dir-enabled && settings.trash-original-torrent-files
+      ) settings.watch-dir
+    );
   };
 
   # Install the two root-owned 0600 files here before the first activation.

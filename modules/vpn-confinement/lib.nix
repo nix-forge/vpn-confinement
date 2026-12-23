@@ -173,11 +173,17 @@ in
     '';
 
   # Host IPC masks for confined services and connectToHost proxies.
-  # /run/systemd holds host IPC: the service manager, networkd and its
-  # address reports, resolved, hostnamed, machined and more. Units get an
-  # empty read-only /run/systemd with only the sockets listed here.
+  # /run holds host IPC: the service manager and the other systemd daemons,
+  # the system bus, nscd, user managers, container engines and network
+  # managers. Units get an empty read-only /run with only the paths listed
+  # here bound back, plus what systemd adds itself (RuntimeDirectory and
+  # /run/credentials). A mask on a host path is not enough: when the host
+  # deletes the masked file or directory, as nscd does on every restart, the
+  # kernel detaches the mask in every mount namespace and the recreated
+  # socket becomes reachable. The private /run is a separate mount that host
+  # changes never remove. Bind sources come from the host's view.
   ipcSandbox = allowResolverIPC: {
-    TemporaryFileSystem = [ "/run/systemd:ro" ];
+    TemporaryFileSystem = [ "/run:ro" ];
     BindReadOnlyPaths = [
       "-/run/systemd/journal/socket"
       "-/run/systemd/journal/stdout"
@@ -185,39 +191,29 @@ in
       "-/run/systemd/notify"
       "-/run/systemd/system" # sd_booted()
       "-/run/systemd/userdb/io.systemd.DynamicUser" # nss-systemd
+      # Links into the Nix store, no sockets: system paths and GPU drivers.
+      "-/run/current-system"
+      "-/run/opengl-driver"
+      "-/run/opengl-driver-32"
     ]
-    ++ lib.optional allowResolverIPC "-/run/systemd/resolve/io.systemd.Resolve";
-    # Known host sockets and state outside /run/systemd. Other host Unix
-    # sockets stay reachable; a list cannot be complete.
+    ++ lib.optionals allowResolverIPC [
+      "-/run/systemd/resolve/io.systemd.Resolve"
+      "-/run/nscd"
+      "-/run/dbus"
+    ];
+    # Host sockets and state outside /run. These masks cover directories
+    # that persist, not files the host deletes and recreates.
     InaccessiblePaths = [
       # Host network identity: addresses, leases and link state.
-      "-/run/NetworkManager"
       "-/var/lib/NetworkManager"
-      "-/run/dhcpcd"
       "-/var/lib/dhcpcd"
-      "-/run/avahi-daemon"
-      "-/run/tailscale"
-      # Login users' managers and session buses: systemd-run --user starts
-      # commands outside the namespace.
-      "-/run/user"
-      # Container and VM managers start workloads with the host network.
-      "-/run/docker.sock"
-      "-/run/docker"
-      "-/run/podman"
-      "-/run/libvirt"
-      "-/run/containerd"
-      "-/run/incus"
-      "-/var/lib/incus/unix.socket"
+      # Incus and LXD daemon sockets start workloads with the host network.
+      "-/var/lib/incus"
+      "-/var/lib/lxd"
       # Nix daemon: fetches and builds use the host network.
       "-/nix/var/nix/daemon-socket"
       "-/nix/var/nix/gc-socket"
       "-/nix/var/determinate"
-    ]
-    # Host resolver IPC outside /run/systemd.
-    ++ lib.optionals (!allowResolverIPC) [
-      "-/run/nscd"
-      "-/run/dbus"
-      "-/var/run/dbus"
     ];
   };
 

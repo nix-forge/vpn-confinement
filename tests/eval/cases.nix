@@ -491,6 +491,12 @@ in
           bounding-reset = {
             service.serviceConfig.CapabilityBoundingSet = [ "" ];
           };
+          # Bind sources under /run are fine unless they are host IPC.
+          bind-staging.service.serviceConfig.BindPaths = [ "/run/staging/media:/media" ];
+          bind-host-ipc = {
+            service.serviceConfig.BindReadOnlyPaths = [ "/run/nscd:/x" ];
+            expect = [ "BindReadOnlyPaths=/run/nscd:/x" ];
+          };
           new-privileges = {
             service.serviceConfig.NoNewPrivileges = false;
             expect = [ "NoNewPrivileges" ];
@@ -566,20 +572,29 @@ in
             || proxy ? NetworkNamespacePath
             || !lib.hasPrefix "vpnc-host-" proxy.User
             || proxy.User == units."vpn-confinement-host@connect-9001".serviceConfig.User
-            || !builtins.elem "-/run/dbus" proxy.InaccessiblePaths
+            || proxy.TemporaryFileSystem != [ "/run:ro" ]
+            || builtins.elem "-/run/dbus" proxy.BindReadOnlyPaths
           )
           "connectToHost does not listen on 127.0.0.1:9000 in the namespace, or its proxy is not localhost-only, sandboxed and on its own user"
+      ++ lib.optional (
+        lib.subtractLists units.families-merged.serviceConfig.RestrictAddressFamilies [
+          "AF_UNIX"
+          "AF_INET"
+          "AF_NETLINK"
+          "AF_PACKET"
+        ] != [ ]
+      ) "RestrictAddressFamilies is not the union of the module, the service and vpn.extraAddressFamilies"
       ++
         lib.optional
           (
-            lib.subtractLists units.families-merged.serviceConfig.RestrictAddressFamilies [
-              "AF_UNIX"
-              "AF_INET"
-              "AF_NETLINK"
-              "AF_PACKET"
-            ] != [ ]
+            let
+              sandbox = units.runtime-bound.serviceConfig;
+            in
+            !builtins.elem "/run/postgresql" sandbox.BindReadOnlyPaths
+            || !builtins.elem "/run:ro" sandbox.TemporaryFileSystem
+            || builtins.elem "-/run/nscd" units.plain.serviceConfig.BindReadOnlyPaths
           )
-          "RestrictAddressFamilies is not the union of the module, the service and vpn.extraAddressFamilies";
+          "a confined service does not get a private /run with vpn.hostRuntimePaths bound back, and nothing else";
     cases =
       services {
         privileged = {
@@ -679,6 +694,84 @@ in
         sandbox-forced-balanced = {
           service.serviceConfig.InaccessiblePaths = lib.mkForce [ ];
           warn = [ "drops vpn-confinement sandbox entries" ];
+        };
+        private-run-forced = {
+          service = {
+            serviceConfig.TemporaryFileSystem = lib.mkForce [ ];
+            vpn.hostRuntimePaths = [ "/run/postgresql" ];
+            serviceConfig.BindReadOnlyPaths = lib.mkForce [ ];
+          };
+          warn = [
+            "TemporaryFileSystem=/run:ro"
+            "BindReadOnlyPaths=/run/postgresql"
+          ];
+        };
+        # A confined service sees only its own and the listed /run paths.
+        runtime-hidden = {
+          service.serviceConfig.ExecStart = "${bin "cat"} --socket=/run/app-socket/app.sock";
+          warn = [ ''systemd.services.runtime-hidden.vpn.hostRuntimePaths = [ "/run/app-socket" ];'' ];
+        };
+        runtime-own = {
+          service = {
+            serviceConfig = {
+              RuntimeDirectory = "runtime-own";
+              ExecStart = "${bin "sleep"} infinity /run/runtime-own/pid %t/runtime-own/x";
+            };
+            environment.APP_CREDENTIALS = "/run/credentials/runtime-own.service/key";
+          };
+          noWarn = [ "" ];
+        };
+        runtime-bound = {
+          service = {
+            vpn.hostRuntimePaths = [ "/run/postgresql" ];
+            environment.PGHOST = "/run/postgresql";
+          };
+          noWarn = [ "" ];
+        };
+        runtime-refused = {
+          service.vpn.hostRuntimePaths = [
+            "/run/nscd"
+            "/run/docker.sock"
+            "/run/user/1000"
+          ];
+          expect = [ "includes /run/nscd, /run/docker.sock, /run/user/1000, which reaches" ];
+        };
+        runtime-writable = {
+          service.serviceConfig.PIDFile = "/run/runtime-writable.pid";
+          warn = [
+            ''systemd.services.runtime-writable.serviceConfig.RuntimeDirectory = [ "runtime-writable" ];''
+          ];
+        };
+        bind-listed-again = {
+          service.serviceConfig = {
+            BindPaths = [ "/run/bind-listed-again/intake:/intake" ];
+            ReadWritePaths = [ "/run/bind-listed-again/intake" ];
+          };
+          warn = [ "lists the bind sources /run/bind-listed-again/intake in ReadWritePaths" ];
+          noWarn = [
+            "names /run"
+            "writes /run"
+          ];
+        };
+        runtime-host-command = {
+          service = {
+            serviceConfig.ExecStartPre = "+${bin "rm"} -f /run/runtime-host-command.stale";
+            environment.PATH = lib.mkForce "/run/wrappers/bin";
+          };
+          noWarn = [ "names /run" ];
+        };
+        # Any of these would replace the private /run with the host's.
+        run-read-write = {
+          service.serviceConfig.ReadWritePaths = [ "/run" ];
+          expect = [ "ReadWritePaths mounts /run over the private /run" ];
+        };
+        run-bind = {
+          service.serviceConfig.BindPaths = [ "/run" ];
+          expect = [ "BindPaths mounts /run over the private /run" ];
+        };
+        run-bind-read-only = {
+          service.serviceConfig.BindReadOnlyPaths = [ "/run:/run" ];
+          expect = [ "BindReadOnlyPaths mounts /run:/run over the private /run" ];
         };
         # The command comes from a packaged unit the check cannot see.
         packaged = {
@@ -797,6 +890,33 @@ in
             "NetworkNamespacePath"
             "JoinsNamespaceOf"
           ];
+        };
+        # nixpkgs binds the host's /run into Transmission's root directory;
+        # the example removes it.
+        transmission-nixpkgs = {
+          anchor = "systemd.services.transmission";
+          module = {
+            services.transmission.enable = true;
+            systemd.services.transmission.vpn = {
+              enable = true;
+              namespace = "vpnapps";
+              allowPrivilegedCommands = true;
+            };
+          };
+          expect = [ "BindPaths mounts /run over the private /run" ];
+        };
+        socket-run = {
+          anchor = "systemd.sockets.socket-run";
+          module = lib.recursiveUpdate (mkService "socket-run" { }) {
+            systemd.sockets.socket-run = hostSocket // {
+              vpn = {
+                enable = true;
+                namespace = "vpnapps";
+              };
+              socketConfig.ReadOnlyPaths = [ "/var/run/" ];
+            };
+          };
+          expect = [ "ReadOnlyPaths mounts /var/run/ over the private /run" ];
         };
         # Namespace names reach unit names and paths; pure.nix tests the pattern.
         bad-name = {

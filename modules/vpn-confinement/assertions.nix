@@ -301,6 +301,57 @@ let
       groups = audit.privilegedGroups config.users.users service;
       libraryPath = service.environment.LD_LIBRARY_PATH or null;
       interfaces = serviceConfig.RestrictNetworkInterfaces or [ ];
+      # /run paths the service names but cannot see in its private /run.
+      # Host paths can only be bound read-only; a PID file or a writable
+      # path belongs in the service's own RuntimeDirectory.
+      hiddenRuntime = optionals (ns != null) (
+        builtins.filter (reference: !audit.runtimeVisible serviceConfig reference.path) (
+          audit.runtimeReferences service.environment serviceConfig
+        )
+      );
+      writable =
+        reference:
+        lib.elem reference.field [
+          "PIDFile"
+          "ReadWritePaths"
+        ];
+      hiddenPaths = references: lib.unique (map (reference: reference.path) references);
+      # The top-level directory of each path under /run; a file directly in
+      # /run moves into a directory named after the unit.
+      topLevel =
+        own: path:
+        let
+          parts = lib.splitString "/" (lib.removePrefix "/run/" path);
+        in
+        if own && builtins.length parts == 1 then audit.unitUser unitName else builtins.head parts;
+      suggestion =
+        own: references:
+        concatStringsSep " " (
+          lib.unique (
+            map (
+              reference: builtins.toJSON (lib.optionalString (!own) "/run/" + topLevel own reference.path)
+            ) references
+          )
+        );
+      # A bind source listed again in ReadWritePaths or ReadOnlyPaths does not
+      # exist in the private /run; the bind already sets the access mode.
+      sources = audit.bindSources serviceConfig;
+      boundAgain = builtins.filter (
+        reference:
+        lib.elem reference.field [
+          "ReadWritePaths"
+          "ReadOnlyPaths"
+        ]
+        && builtins.any (
+          source: source == reference.path || lib.hasPrefix "${source}/" reference.path
+        ) sources
+      ) hiddenRuntime;
+      hiddenRest = lib.subtractLists boundAgain hiddenRuntime;
+      hiddenHost = builtins.filter (reference: !writable reference) hiddenRest;
+      hiddenOwn = builtins.filter writable hiddenRest;
+      unitPath = "systemd.services.${lib.strings.escapeNixIdentifier unitName}";
+      # dns.allowHostResolverIPC is the explicit exception for resolvers.
+      refusedPaths = builtins.filter audit.hostIPCOverlap service.vpn.hostRuntimePaths;
       # Validated namespaces reject these; balanced namespaces warn. An
       # exception flag allows the risk outside enforced and silences it.
       risks =
@@ -381,7 +432,7 @@ let
               {
                 when = hostSockets != [ ];
                 flag = "allowHostSockets";
-                message = "${s} reaches host sockets outside namespace ${toString name}: ${concatStringsSep ", " hostSockets}. Confine activation sockets to the same namespace, keep OpenFile= and Standard*=file: targets under /var/log or /var/lib, do not bind paths the sandbox masks, write these paths without quotes, escapes or specifiers, and do not set RootDirectory or RootImage.";
+                message = "${s} reaches host sockets outside namespace ${toString name}: ${concatStringsSep ", " hostSockets}. Confine activation sockets to the same namespace, keep OpenFile= and Standard*=file: targets under /var/log or /var/lib, do not bind /run itself, host IPC under it or other paths the sandbox masks, write these paths without quotes, escapes or specifiers, and do not set RootDirectory or RootImage.";
               }
             ]
           );
@@ -401,6 +452,13 @@ let
               )
             )
             "${s} requires a literal User without systemd specifiers or whitespace for non-root validation. Set a dedicated non-root User or use DynamicUser without User."
+          )
+          (check (refusedPaths == [ ])
+            "${s}.vpn.hostRuntimePaths includes ${concatStringsSep ", " refusedPaths}, which reaches a host resolver, service manager, container engine or network manager that acts outside the tunnel. Remove it${
+              lib.optionalString (
+                !highAssurance
+              ) "; to accept host name resolution, set dns.allowHostResolverIPC = true on the namespace instead"
+            }."
           )
           (check (allowed "allowRoot" || !root)
             "${s} is in namespace ${toString name} and must run non-root, because a root process can leave confinement through root-owned host files and IPC. Set serviceConfig.DynamicUser = true or a dedicated non-root serviceConfig.User. ${hint "allowRoot"}"
@@ -446,6 +504,15 @@ let
           optional (libraryPath != null && !lib.hasInfix "vpn-confinement-nss-systemd" (toString libraryPath))
             "${s}.environment.LD_LIBRARY_PATH replaces the module's nss-systemd path, so DynamicUser and userdb names no longer resolve inside the namespace. Append ${vpnLib.nssSystemd pkgs config.systemd.package}/lib to it."
         ++
+          optional (hiddenHost != [ ])
+            "${s} names ${concatStringsSep ", " (hiddenPaths hiddenHost)}, which it cannot see: confined services get an empty read-only /run with only their RuntimeDirectory, credentials and bound paths. If it needs that host socket or file, bind it with ${unitPath}.vpn.hostRuntimePaths = [ ${suggestion false hiddenHost} ]; and order the service after the unit that provides it, with bindsTo or partOf, so a missing or recreated directory restarts it."
+        ++
+          optional (boundAgain != [ ])
+            "${s} lists the bind sources ${concatStringsSep ", " (hiddenPaths boundAgain)} in ReadWritePaths or ReadOnlyPaths, but they do not exist in its private /run. Remove them there: BindPaths already makes the destination writable, and BindReadOnlyPaths read-only."
+        ++
+          optional (hiddenOwn != [ ])
+            "${s} writes ${concatStringsSep ", " (hiddenPaths hiddenOwn)} (PIDFile or ReadWritePaths), but its /run is read-only and host paths are bound read-only. Use its own runtime directory, ${unitPath}.serviceConfig.RuntimeDirectory = [ ${suggestion true hiddenOwn} ];, and keep these paths in it."
+        ++
           optional (interfaces != [ ] && interfaces != "")
             "${s}.RestrictNetworkInterfaces resolves interface names in the service manager's namespace and may block VPN traffic. Use namespace nftables for network policy.";
     };
@@ -478,7 +545,13 @@ let
         ])
         "${s}.unitConfig.JoinsNamespaceOf conflicts with vpn-confinement namespace attachment; leave it unset."
       )
-    ];
+    ]
+    # Every profile, no exception: the private /run is what keeps host
+    # sockets such as nscd out of reach.
+    ++ map (
+      overlay:
+      check false "${s}.${settings}.${overlay.key} mounts ${overlay.entry} over the private /run that vpn-confinement gives confined services; systemd would then drop it and expose host sockets such as nscd. Bind only the paths it needs: vpn.hostRuntimePaths for host sockets, RuntimeDirectory for its own files."
+    ) (audit.runOverlays (unit.${settings} or { }));
 
   socketChecks =
     socketName: socket:

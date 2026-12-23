@@ -23,7 +23,7 @@ separate trust concerns. See [WireGuard limitations](https://www.wireguard.com/k
 | No IPv6 leak | IPv6 disabled by default via sysctls, nftables and address families | Tunnelled IPv6 needs a provider address and routes |
 | Host addresses stay hidden | `ProtectProc`, `PrivatePIDs` unless the service has a dynamic user whose name nothing else uses or is `Type = "forking"`, blocked network-manager and systemd sockets | Hostname, `/etc/machine-id` and static configuration in `/etc` and the Nix store, such as hosts entries, static addresses and saved network names, remain readable |
 | Host ingress is explicit | Optional veth, host-source rules, forward drop in the host namespace | Replies to permitted connections can carry application data |
-| A compromised service has few privileges | Non-root, unshared service user, no capabilities, systemd sandbox, `/run/systemd` allowlist | Upstream modules and user overrides can change effective settings |
+| A compromised service has few privileges | Non-root, unshared service user, no capabilities, systemd sandbox, private read-only `/run` with an allowlist | Upstream modules and user overrides can change effective settings |
 
 One namespace is one network trust domain. Services in the same namespace can
 communicate with one another. Use distinct service users and restricted
@@ -31,13 +31,20 @@ filesystem access as well.
 
 ## Host IPC
 
-Network namespaces do not isolate filesystem Unix sockets. The module blocks the
-ones known to act on the host's behalf (systemd daemons, user session buses, the
-Nix daemon, container engines, the system bus, resolvers and network managers;
-see [Architecture](../architecture/#service-attachment)). Any other reachable
-host socket, such as a database or a proxy that makes outbound connections, is a
-path around the tunnel. Review sockets under `/run` and `/var/run` that a
-confined service user can open. Descriptors that systemd opens before the
+Network namespaces do not isolate filesystem Unix sockets. Confined services
+get a private, empty, read-only `/run`: host sockets there (systemd daemons,
+user session buses, container engines, the system bus, resolvers and network
+managers; see [Architecture](../architecture/#service-attachment)) are absent
+rather than masked one by one. A mask on a host path would not hold: when the
+host deletes a masked file or directory, as nscd does on every restart, the
+kernel removes the mask from every mount namespace and the recreated socket
+becomes reachable. Only an allowlist of systemd sockets and Nix store links is
+bound back, plus the paths a service lists in `vpn.hostRuntimePaths`; each of
+those is a path around the tunnel if what listens there acts for the service,
+such as a proxy that makes outbound connections. Outside `/run`, the module
+masks the Nix daemon socket and container and network manager state; review
+other sockets, such as ones under `/var/lib`, that a confined service user can
+open. Descriptors that systemd opens before the
 sandbox applies are checked as
 [host sockets](../guides/security-exceptions/#host-sockets).
 

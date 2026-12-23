@@ -76,14 +76,14 @@ let
     }
     // serviceConfig;
   };
-  # A sandbox that masks /run/dbus and /run/nscd and binds one file itself.
+  # A sandbox with a private /run that binds two paths back itself.
   sandbox = {
-    InaccessiblePaths = [
-      "-/run/dbus"
-      "-/run/nscd"
+    TemporaryFileSystem = [ "/run:ro" ];
+    InaccessiblePaths = [ "-/nix/var/nix/daemon-socket" ];
+    BindReadOnlyPaths = [
+      "/nix/store/x-resolv:/run/systemd/resolve/stub-resolv.conf"
+      "/run/postgresql"
     ];
-    TemporaryFileSystem = [ "/run/systemd:ro" ];
-    BindReadOnlyPaths = [ "/nix/store/x-resolv:/run/systemd/resolve/stub-resolv.conf" ];
   };
   hostPaths = key: value: audit.hostPathAccess sandbox { ${key} = value; } != [ ];
   families = value: audit.addressFamilies { RestrictAddressFamilies = value; };
@@ -161,6 +161,27 @@ let
         "wg0-"
         "wg-abcdefghijklm"
         "wg 0"
+      ];
+    };
+    runtimePath = {
+      good = [
+        "/run/postgresql"
+        "/run/secrets/db.key"
+        "/run/postgresql/.s.PGSQL.5432"
+      ];
+      bad = [
+        "/run"
+        "/run/"
+        "/run/postgresql/"
+        "/run//postgresql"
+        "/run/../etc"
+        "/run/a/./b"
+        "/var/run/postgresql"
+        "run/postgresql"
+        "/run/a b"
+        "/run/a:/etc"
+        "/run/%t"
+        /run/postgresql
       ];
     };
     # A path literal would copy the key into the Nix store.
@@ -322,6 +343,12 @@ lib.concatLists [
         "/run/dbus/system_bus_socket"
         "-/run/nscd/socket"
         "/run:/hostrun"
+        # /run itself, and host IPC under it.
+        "/run/nscd:/x"
+        "/run/docker.sock:/srv/docker.sock"
+        "/run:/run"
+        "/var/run:/run"
+        "/nix/var/nix/daemon-socket:/srv/nix"
         "%t/user:/u"
         # /var/run is /run; /proc/<pid>/root reaches any process's files.
         "/var/run/nscd/socket:/srv/nscd"
@@ -348,12 +375,121 @@ lib.concatLists [
       ];
       BindReadOnlyPaths = [
         "/etc/ssl/certs"
-        "/run:/run"
-        "/var/run:/run"
         "/nix/store/x-resolv:/run/systemd/resolve/stub-resolv.conf"
+        "/run/postgresql"
+        # Other sources under /run: staging directories and secrets.
+        "/run/postgresql:/srv/postgresql"
+        "/run/staging/media:/media"
+        "-/run/secrets/token:/etc/app/token"
       ];
     }
   ))
+  # /run paths a service names, and which of them its private /run shows.
+  (expect "runtimeReferences"
+    (service: audit.runtimeReferences service.environment service.serviceConfig)
+    [
+      {
+        field = "environment.A";
+        path = "/run/a/b";
+      }
+      {
+        field = "PIDFile";
+        path = "/run/p.pid";
+      }
+      {
+        field = "ExecStart";
+        path = "/run/c";
+      }
+      {
+        field = "ExecStart";
+        path = "/run/d";
+      }
+    ]
+    [
+      {
+        environment = {
+          A = "/run/a/b";
+          B = null;
+          PATH = "/run/wrappers/bin";
+        };
+        serviceConfig = {
+          ExecStart = [
+            "-/var/run/c:%t/d /nix/store/x-run/run/e ./run/f"
+            "-+/run/host-only"
+          ];
+          Environment = [ "PATH=/run/wrappers/bin" ];
+          PIDFile = "/run/p.pid";
+          EnvironmentFile = "/run/secrets/env";
+          LoadCredential = "key:/run/secrets/key";
+        };
+      }
+    ]
+  )
+  # Settings that would replace the private /run, in any spelling.
+  (lib.concatLists (
+    lib.mapAttrsToList
+      (key: values: expect key (value: audit.runOverlays { ${key} = value; } != [ ]) true values)
+      {
+        ReadWritePaths = [
+          "/run"
+          "-/run/"
+          "/var/run"
+          "/run/."
+          "%t"
+          "\"/run\""
+        ];
+        ReadOnlyPaths = [ "+/run" ];
+        ExecPaths = [ "/run" ];
+        NoExecPaths = [ "//run//" ];
+        InaccessiblePaths = [ "-/run" ];
+        BindPaths = [
+          "/run"
+          "/srv/run:/run"
+        ];
+        BindReadOnlyPaths = [
+          "/run:/run"
+          "-/var/run:/run:rbind"
+          "/x:/run/./"
+        ];
+      }
+  ))
+  (lib.concatLists (
+    lib.mapAttrsToList
+      (key: values: expect key (value: audit.runOverlays { ${key} = value; } != [ ]) false values)
+      {
+        ReadWritePaths = [
+          "/run/app"
+          "/runtime"
+          "/var/lib/run"
+        ];
+        BindPaths = [ "/run:/srv/run" ];
+        BindReadOnlyPaths = [ "/run/postgresql" ];
+        TemporaryFileSystem = [ "/run" ];
+      }
+  ))
+  (
+    let
+      visible = audit.runtimeVisible {
+        RuntimeDirectory = "app other:alias";
+        BindReadOnlyPaths = [
+          "-/run/current-system"
+          "/nix/store/x:/var/run/y"
+        ];
+      };
+    in
+    expect "runtimeVisible" visible true [
+      "/run/app/socket"
+      "/run/alias"
+      "/run/credentials/app.service/key"
+      "/run/current-system/sw/bin"
+      "/run/y"
+    ]
+    ++ expect "runtimeVisible" visible false [
+      "/run/application"
+      "/run/nscd/socket"
+      "/run/x"
+    ]
+  )
   (expect "loginUser" (audit.loginUser accounts) true (
     map (name: as name { }) [
       "normal"

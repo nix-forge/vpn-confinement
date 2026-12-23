@@ -2,8 +2,10 @@
 
 Writes <state>/report.json: process credentials, which host IPC endpoints
 connect, which other processes /proc shows, and whether the tunnel and its
-resolver work. It logs once to stdout and syslog
-and reports readiness, so the test sees the sockets services need still work.
+resolver work. The socket checks repeat every round, so host daemons that
+recreate their sockets while the probe runs are caught. It logs once to stdout
+and syslog and reports readiness, so the test sees the sockets services need
+still work.
 """
 
 import json
@@ -90,15 +92,23 @@ static = {
     "capBnd": status["CapBnd"].strip(),
     "packetSocket": packet_socket(),
     "otherProcesses": [p for p in os.listdir("/proc") if p.isdigit() and int(p) != os.getpid()],
-    "serviceManager": connects("/run/systemd/private"),
-    "systemBus": connects("/run/dbus/system_bus_socket"),
-    "nscd": connects("/run/nscd/socket"),
-    "resolvedVarlink": connects("/run/systemd/resolve/io.systemd.Resolve"),
     "systemdRun": systemd_run(),
-    "nixDaemon": connects("/nix/var/nix/daemon-socket/socket"),
-    "systemdReport": pathlib.Path("/run/systemd/report").exists(),
-    "userManager": connects(f"/run/user/{os.getuid()}/systemd/private"),
 }
+
+
+def host_ipc():
+    return {
+        "serviceManager": connects("/run/systemd/private"),
+        "systemBus": connects("/run/dbus/system_bus_socket"),
+        "nscd": connects("/run/nscd/socket"),
+        "resolvedVarlink": connects("/run/systemd/resolve/io.systemd.Resolve"),
+        "nixDaemon": connects("/nix/var/nix/daemon-socket/socket"),
+        "systemdReport": pathlib.Path("/run/systemd/report").exists(),
+        "userManager": connects(f"/run/user/{os.getuid()}/systemd/private"),
+        "containerEngine": connects("/run/docker.sock"),
+    }
+
+
 print("probe-stdout", flush=True)
 syslog.syslog("probe-syslog")
 notify_ready()
@@ -106,6 +116,7 @@ while True:
     started = time.time()
     report = dict(
         static,
+        **host_ipc(),
         tunnel=tunnel_http(),
         resolved=resolve("probe.test"),
         resolvConf=pathlib.Path("/etc/resolv.conf").read_text(),
