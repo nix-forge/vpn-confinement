@@ -146,7 +146,7 @@ let
           unit: unit.name != config.name && lib.elem implicitUser unit.vpn.accountNames
         ) services;
       bindTcp = ns.publishToHost.tcp ++ ns.ingress.fromTunnel.tcp;
-      bindUdp = ns.ingress.fromTunnel.udp;
+      bindUdp = ns.publishToHost.udp ++ ns.ingress.fromTunnel.udp;
     in
     {
       options.vpn = {

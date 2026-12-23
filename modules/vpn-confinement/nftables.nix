@@ -31,7 +31,32 @@ let
       out = ''oifname "${wg}"'';
       ipv6 = ns.ipv6.mode == "tunnel";
       link = ns.derived.hostLink;
-      published = ns.publishToHost.tcp;
+      # One rule per protocol with published ports.
+      perPublished =
+        rule:
+        optionals link.enable (
+          lib.concatMap
+            (
+              protocol:
+              let
+                ports = ns.publishToHost.${protocol};
+              in
+              optional (ports != [ ]) (rule protocol (set ports))
+            )
+            [
+              "tcp"
+              "udp"
+            ]
+        );
+      # The first datagram of a UDP flow decides who opened it. One forged with
+      # the host's address (CAP_NET_RAW over loopback, or a tunnel peer) would
+      # turn traffic to any host port into a reply, so that address is valid
+      # only as a source on the host link.
+      forgedHost =
+        match:
+        optional (
+          link.enable && ns.publishToHost.udp != [ ]
+        ) "${match}ip saddr ${link.hostAddressIPv4} drop";
       dns = vpnLib.splitFamilies ns.dns.servers;
       strictDns = ns.dns.mode == "strict";
       allowList = ns.egress.mode == "allowList";
@@ -62,15 +87,17 @@ let
         chain input {
           type filter hook input priority filter; policy drop;
           ${lines (
-            [
+            forgedHost ''iifname != "${link.nsInterface}" ''
+            ++ [
               ''iifname "lo" accept''
               "ct state invalid drop"
             ]
             ++ ipv6Drop
             ++ [ ''iifname "${wg}" ct state established,related accept'' ]
-            ++
-              optional (link.enable && published != [ ])
-                ''iifname "${link.nsInterface}" ip saddr ${link.hostAddressIPv4} tcp dport ${set published} accept''
+            ++ perPublished (
+              protocol: ports:
+              ''iifname "${link.nsInterface}" ip saddr ${link.hostAddressIPv4} ${protocol} dport ${ports} accept''
+            )
             ++ optional (
               ns.ingress.fromTunnel.tcp != [ ]
             ) ''iifname "${wg}" tcp dport ${set ns.ingress.fromTunnel.tcp} accept''
@@ -87,15 +114,18 @@ let
         chain output {
           type filter hook output priority filter; policy drop;
           ${lines (
-            [
+            forgedHost ""
+            ++ [
               ''oifname "lo" accept''
               "ct state invalid drop"
             ]
             ++ ipv6Drop
             ++ [ "${out} ct state established,related accept" ]
-            ++
-              optional (link.enable && published != [ ])
-                ''oifname "${link.nsInterface}" ip daddr ${link.hostAddressIPv4} tcp sport ${set published} ct direction reply ct state established accept''
+            # Answers only: a flow the namespace opens is never a reply.
+            ++ perPublished (
+              protocol: ports:
+              ''oifname "${link.nsInterface}" ip daddr ${link.hostAddressIPv4} ${protocol} sport ${ports} ct direction reply ct state established accept''
+            )
             # The configured resolvers stay reachable in every mode.
             ++ optional (
               dns.ipv4 != [ ]

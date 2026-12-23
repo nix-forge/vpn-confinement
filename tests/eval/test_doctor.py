@@ -76,7 +76,7 @@ class InspectTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.expected = {
             "interface": "wg0", "interfaceKind": "wireguard", "hostLinkInterface": "vn-test",
-            "dns": "strict", "ipv6": "disable", "publishedPorts": [8080],
+            "dns": "strict", "ipv6": "disable", "publishedPorts": {"tcp": [8080], "udp": [53]},
             "securityProfile": "balanced", "servicePolicy": "enforced",
             "tables": {"namespace": "/ns.nft", "endpoint": None, "hostLink": "/host.nft"},
             "endpointTable": "vpnc_pin_test", "socketNamespace": None,
@@ -136,7 +136,7 @@ class InspectTests(unittest.TestCase):
         text = doctor.render(report)
         self.assertTrue(text.startswith("test: OK\n"))
         for line in (
-            "host link: namespace 169.254.1.2, host 169.254.1.1; published TCP 8080",
+            "host link: namespace 169.254.1.2, host 169.254.1.1; published TCP 8080, UDP 53",
             "exception: connectToHost.tcp 8989", "exception: app: vpn.allowRoot",
             "service app: active, in namespace", "handshakes: never",
         ):

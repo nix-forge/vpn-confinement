@@ -144,14 +144,15 @@ def check(entry, objects):
     for m, result in output + inputs:
         if result not in ("accept", "drop"):
             errors.append(f"rule not understood: {m}")
+    published = {p: {str(port) for port in ports} for p, ports in entry["publishToHost"].items() if ports}
     for m, _ in filter(lambda r: r[1] == "accept", output):
-        reply = m.get("oifname") == {ns_if} and m.get("ct direction") == {"reply"} and m.get("ct state") == {"established"}
-        if m.get("oifname") not in ({"lo"}, {wg}) and not reply:
+        reply = {"oifname": {ns_if}, "ip daddr": {entry["hostAddress"]}, "ct direction": {"reply"}, "ct state": {"established"}}
+        if m.get("oifname") not in ({"lo"}, {wg}) and m not in [reply | {f"{p} sport": ports} for p, ports in published.items()]:
             errors.append(f"output accepts beyond loopback, tunnel and host replies: {m}")
     for m, _ in filter(lambda r: r[1] == "accept", inputs):
         if m.get("iifname") == {ns_if}:
-            published = {str(p) for p in entry["publishToHost"]}
-            if not published or m.get("ip saddr") != {entry["hostAddress"]} or m.get("tcp dport") != published:
+            host = {"iifname": {ns_if}, "ip saddr": {entry["hostAddress"]}}
+            if m not in [host | {f"{p} dport": ports} for p, ports in published.items()]:
                 errors.append(f"host ingress not limited to the host address and published ports: {m}")
         elif m.get("iifname") not in ({"lo"}, {wg}):
             errors.append(f"input accepts from an unexpected interface: {m}")
@@ -164,6 +165,27 @@ def check(entry, objects):
         expect += [
             ("drop", f"{p} port {port} to another resolver", output, packet(wg, other, p, port))
             for other in ("10.64.0.99", "2001:db8::53") for p in ("udp", "tcp") for port in RESOLVER_PORTS
+        ]
+    # Each published port opens for its own protocol only, and only for replies.
+    host = entry["hostAddress"]
+    if published and host is None:
+        return errors + ["publishes ports without a host link"]
+    for p, port in [(p, port) for p in ("tcp", "udp") for port in ("53", "8080")] if published else ():
+        fate = "accept" if port in published.get(p, ()) else "drop"
+        sent = packet(ns_if, host, p, 40000) | {f"{p} sport": port}
+        expect += [
+            (fate, f"host connection to {p} port {port}", inputs, packet(ns_if, host, p, port, inbound=True)),
+            ("drop", f"{p} port {port} from an address beyond the host", inputs, packet(ns_if, "192.0.2.9", p, port, inbound=True)),
+            (fate, f"reply from {p} port {port}", output, sent | {"ct state": "established", "ct direction": "reply"}),
+            ("drop", f"new flow to the host from {p} port {port}", output, sent),
+        ]
+    # A forged datagram from the host would make later UDP to any host port a reply.
+    if "udp" in published:
+        port = entry["fromTunnel"]["udp"][0]
+        expect += [
+            ("drop", "forged host source on loopback", output, packet("lo", "192.0.2.1") | {"ip saddr": host}),
+            ("drop", "forged host source received on loopback", inputs, packet("lo", host, inbound=True)),
+            ("drop", "forged host source from the tunnel", inputs, packet(wg, host, "udp", port, inbound=True)),
         ]
     if entry["egress"] == "allowList":
         expect.append(("drop", "tunnel traffic outside the allow list", output, packet(wg, "198.51.100.1", "tcp", 80)))
@@ -184,7 +206,7 @@ def check(entry, objects):
 
 def check_unit(entry, policy, files):
     """The netns unit loads the policy before the veth exists and loads the host forward guard."""
-    if not entry["publishToHost"]:
+    if not any(entry["publishToHost"].values()):
         return []
     errors = []
     texts = entry["unitText"] + list(files.values())

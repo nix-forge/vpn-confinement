@@ -24,5 +24,5 @@ Non-root execution is required in every combination; see
 
 If you cannot maintain a narrow destination allowlist, use `balanced`. A broad
 allowlist such as `0.0.0.0/0` gains nothing from `highAssurance`. Endpoint
-pinning and host ingress (`publishToHost.tcp`) are independent of all three
+pinning and host ingress (`publishToHost`) are independent of all three
 settings.

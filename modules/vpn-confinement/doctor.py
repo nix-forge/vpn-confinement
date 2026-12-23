@@ -409,9 +409,9 @@ def render(item):
     lines = [f"{item['namespace']}: {verdict}", "  " + "; ".join(facts)]
     host = c["host"]
     if host.get("nsAddressIPv4"):
-        ports = ", ".join(map(str, c["publishedPorts"])) or "none"
+        ports = ", ".join(f"{p.upper()} {port}" for p in ("tcp", "udp") for port in c["publishedPorts"][p]) or "none"
         lines.append(
-            f"  host link: namespace {host['nsAddressIPv4']}, host {host['hostAddressIPv4']}; published TCP {ports}")
+            f"  host link: namespace {host['nsAddressIPv4']}, host {host['hostAddressIPv4']}; published {ports}")
     for p in problems:
         label = "critical" if p["severity"] == "critical" else "problem"
         lines.append(f"  {label}: {p['message']}")

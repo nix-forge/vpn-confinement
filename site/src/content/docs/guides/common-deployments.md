@@ -80,6 +80,9 @@ files, hardening, checks and restart binding, and evaluation warns about it.
 services.vpnConfinement.namespaces.vpn.publishToHost.tcp = [ 8080 ];
 ```
 
+`publishToHost.udp` does the same for UDP. The two lists are independent, so
+publish a port in both when its protocol uses both, as DNS does.
+
 This creates a veth [host link](../../architecture/#host-link). Processes on the
 host can connect to the published ports at the namespace address; nothing else
 can, including containers or VMs routed through the host. It creates no
@@ -105,6 +108,71 @@ in
 }
 ```
 
+### Confined DNS server
+
+A DNS forwarder on the host, such as Blocky, can use a resolver in the
+namespace, such as Unbound, so that the host's lookups also leave through the
+tunnel. Plain DNS needs port 53 over both protocols; with only TCP published,
+forwarders that try UDP first time out.
+
+```nix
+{ config, lib, ... }:
+let
+  link = config.services.vpnConfinement.namespaces.vpn.derived.hostLink;
+in
+{
+  services.vpnConfinement.namespaces.vpn = {
+    dns.servers = [ "10.64.0.1" ];
+    publishToHost = {
+      tcp = [ 53 ];
+      udp = [ 53 ];
+    };
+  };
+
+  systemd.services.unbound = {
+    vpn.enable = true;
+    # The NixOS unit reloads with a signal sent as root.
+    vpn.allowPrivilegedCommands = true;
+    # It also grants CAP_NET_RAW, which only ip-transparent needs.
+    serviceConfig = {
+      AmbientCapabilities = lib.mkForce [ "CAP_NET_BIND_SERVICE" ];
+      CapabilityBoundingSet = lib.mkForce [ "CAP_NET_BIND_SERVICE" ];
+    };
+  };
+  services.unbound = {
+    enable = true;
+    resolveLocalQueries = false; # the host asks Blocky, not Unbound
+    settings = {
+      server = {
+        interface = [ link.nsAddressIPv4 ];
+        access-control = [ "${link.hostAddressIPv4}/32 allow" ];
+      };
+      forward-zone = [
+        {
+          name = ".";
+          forward-addr = "10.64.0.1"; # the same resolver as dns.servers
+        }
+      ];
+    };
+  };
+
+  services.blocky = {
+    enable = true;
+    settings.upstreams.groups.default = [ link.nsAddressIPv4 ];
+  };
+  networking.nameservers = [ "127.0.0.1" ];
+}
+```
+
+The default `dns.mode = "strict"` lets Unbound reach only `dns.servers`, so it
+must forward there. To let it query authoritative servers itself, set
+[`dns.mode = "compat"`](../security-exceptions/#dns), which gives that access to
+every service in the namespace: keep the resolver in a namespace of its own.
+Use a literal IP for the WireGuard endpoint. A hostname could not be resolved
+before the tunnel that carries the host's DNS is up.
+
+### Host link subnet
+
 The host link uses a stable `/30` derived from the namespace name. Set
 `hostLink.subnetIPv4` only when external host policy needs a fixed subnet.
 
@@ -129,7 +197,7 @@ In Prowlarr, add Sonarr at `http://127.0.0.1:8989`; in Sonarr, use Prowlarr at
 from `127.0.0.1`. Anything it grants to local clients, such as skipping login
 for local addresses, it grants to the confined service: keep authentication on
 and use API keys. A `connectToHost` port cannot also be a `publishToHost` or
-`ingress.fromTunnel` port of the same namespace.
+`ingress.fromTunnel` TCP port of the same namespace.
 
 A host service on a Unix socket under `/run`, such as PostgreSQL, needs no
 port: list its directory in
@@ -153,4 +221,4 @@ namespace's unit. Leave it unset unless the encrypted traffic itself must leave
 through another namespace.
 
 `vpn.restrictBind = true` on a service lets it listen only on the namespace's
-`publishToHost.tcp` and `ingress.fromTunnel` ports.
+`publishToHost` and `ingress.fromTunnel` ports.

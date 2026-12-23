@@ -1093,6 +1093,11 @@ in
           };
           expect = [ "connectToHost.tcp ports 8080 are also listeners" ];
         };
+        # connectToHost listens on TCP only, so the same UDP port is free.
+        connect-udp.ns = {
+          connectToHost.tcp = [ 8080 ];
+          publishToHost.udp = [ 8080 ];
+        };
       };
   };
 

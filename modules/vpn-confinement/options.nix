@@ -60,7 +60,8 @@ let
   namespaceModule =
     { name, config, ... }:
     let
-      hostLinkEnabled = config.hostLink.enable || config.publishToHost.tcp != [ ];
+      hostLinkEnabled =
+        config.hostLink.enable || config.publishToHost.tcp != [ ] || config.publishToHost.udp != [ ];
       subnet =
         if config.hostLink.subnetIPv4 != null then
           config.hostLink.subnetIPv4
@@ -195,10 +196,17 @@ let
           udp = ports "UDP ports accepted from the WireGuard interface.";
         };
 
-        publishToHost.tcp = ports ''
-          TCP ports that host-local clients may reach at
-          derived.hostLink.nsAddressIPv4. Enables the host link.
-        '';
+        publishToHost = {
+          tcp = ports ''
+            TCP ports that host-local clients may reach at
+            derived.hostLink.nsAddressIPv4. Enables the host link.
+          '';
+          udp = ports ''
+            UDP ports that host-local clients may reach at
+            derived.hostLink.nsAddressIPv4. Enables the host link. DNS uses
+            both protocols: list its port here and in publishToHost.tcp.
+          '';
+        };
 
         connectToHost.tcp = ports ''
           Host TCP ports that confined services reach at 127.0.0.1:<port> in

@@ -21,12 +21,22 @@ connection cannot move to another interface when a route changes.
 
 ## Host link
 
-`publishToHost.tcp` or `hostLink.enable` adds a veth pair. The pair is created
-with its namespace end already inside the namespace, after IPv6 is disabled
-there. Namespace input accepts only the host address on published TCP ports, and
-output carries only replies on those connections. The confined side cannot open
-connections to the host or the LAN; for a host TCP service it needs, use
+`publishToHost.tcp`, `publishToHost.udp` or `hostLink.enable` adds a veth pair.
+The pair is created with its namespace end already inside the namespace, after
+IPv6 is disabled there. Namespace input accepts only the host address on
+published ports, each for its own protocol, and output carries only replies on
+those connections. The confined side cannot open connections to the host or the
+LAN; for a host TCP service it needs, use
 [`connectToHost`](#connections-to-the-host).
+
+UDP has no connections, so a reply there is a datagram from the published port
+back to the host address and port that last sent to it. Connection tracking
+forgets that pair after a period without traffic (two minutes or less by
+default), and datagrams from either side extend it. Until then the service can
+keep sending to that one host port, even after the client closed it. It can
+reach no other port: with a UDP port published, the namespace drops the host's
+address as a source anywhere but on the host link, so neither a service with
+`CAP_NET_RAW` nor a tunnel peer can forge a flow from the host.
 
 A small nftables table in the host namespace drops forwarded traffic to and from
 the host end of the veth. Only processes on the host itself can reach published

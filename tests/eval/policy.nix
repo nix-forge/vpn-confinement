@@ -115,7 +115,12 @@ let
           tcp = lib.optional combo.publish 51413;
           udp = lib.optional combo.publish 51413;
         };
-        publishToHost.tcp = lib.optional combo.publish 8080;
+        # Different ports per protocol, and namespaces that publish only one,
+        # so a rule for the wrong protocol cannot pass.
+        publishToHost = {
+          tcp = lib.optional (combo.publish && lib.mod index 4 != 2) 8080;
+          udp = lib.optional (combo.publish && lib.mod index 4 != 1) 53;
+        };
       };
       wg = {
         ips = [ "10.64.0.2/32" ] ++ lib.optional tunnel6 "fd00::2/128";
@@ -222,11 +227,19 @@ let
       let
         unit = config.systemd.services."svc-${spec.name}".serviceConfig;
         sorted = list: lib.sort lib.lessThan (lib.unique list);
-        declared = [
-          "tcp:51413"
-          "tcp:8080"
-          "udp:51413"
-        ];
+        declared = sorted (
+          lib.concatMap
+            (
+              protocol:
+              map (port: "${protocol}:${toString port}") (
+                spec.ns.publishToHost.${protocol} ++ spec.ns.ingress.fromTunnel.${protocol}
+              )
+            )
+            [
+              "tcp"
+              "udp"
+            ]
+        );
       in
       lib.optional (
         spec.publish
@@ -257,7 +270,7 @@ in
           egress
           ;
         dnsServers = ns.dns.servers;
-        publishToHost = ns.publishToHost.tcp;
+        publishToHost = { inherit (ns.publishToHost) tcp udp; };
         fromTunnel = ns.ingress.fromTunnel;
         inherit (ns.derived.hostLink) nsInterface hostInterface;
         hostAddress = ns.derived.hostLink.hostAddressIPv4;

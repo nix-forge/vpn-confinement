@@ -198,7 +198,10 @@ in
         a = {
           wireguard.interface = "wg-a";
           dns.servers = [ tunnel.server4 ];
-          publishToHost.tcp = [ 8080 ];
+          publishToHost = {
+            tcp = [ 8080 ];
+            udp = [ 5300 ];
+          };
           connectToHost.tcp = [ 9000 ];
         };
         b = {
@@ -242,6 +245,22 @@ in
         };
         web-a = web "a";
         web-b = web "b";
+        # Echoes on a published (5300) and an unpublished (5301) UDP port.
+        # "also <port>" makes it first send to another port of the client.
+        udp-a = {
+          wantedBy = [ "multi-user.target" ];
+          vpn = {
+            enable = true;
+            namespace = "a";
+            restrictBind = true;
+          };
+          serviceConfig = {
+            DynamicUser = true;
+            # Lets the unpublished listener exist: the firewall must block it.
+            SocketBindAllow = [ "udp:5301" ];
+            ExecStart = "${pkgs.python3}/bin/python3 ${./udp_echo.py} 5300 5301";
+          };
+        };
         # Host services on loopback: namespace a may reach 9000, never 9001.
         host-local = {
           wantedBy = [ "multi-user.target" ];
@@ -419,6 +438,26 @@ in
           client.wait_until_succeeds("curl -sf --max-time 3 http://${(hostLink "a").nsAddressIPv4}:8080 >/dev/null", timeout=30)
           client.succeed("curl -sf --max-time 3 http://${(hostLink "b").nsAddressIPv4}:8080 >/dev/null")
           client.fail("curl -sf --max-time 3 http://${(hostLink "a").nsAddressIPv4}:8081")
+          # UDP: only the published port, only that protocol, and only answers.
+          # The veth counters see packets before the host firewall does.
+          ask = "python3 ${./udp_ask.py} ${(hostLink "a").nsAddressIPv4}"
+          client.wait_until_succeeds(f"{ask} 5300 40000 ping | grep -qx ping", timeout=30)
+          client.fail(f"{ask} 5301 40000 ping")
+          client.succeed("ip netns exec a python3 ${./udp_ask.py} 127.0.0.1 5301 40000 ping | grep -qx ping")
+          client.fail("curl -sf --max-time 3 http://${(hostLink "b").nsAddressIPv4}:5300")
+          client.succeed(
+              "nft 'add table inet udpveth; add chain inet udpveth seen { type filter hook prerouting priority -300; }';"
+              " nft add rule inet udpveth seen iifname ${(hostLink "a").hostInterface} udp dport 40000 counter;"
+              " nft add rule inet udpveth seen iifname ${(hostLink "a").hostInterface} udp dport 40001 counter"
+          )
+          client.succeed(f"{ask} 5300 40000 'also 40001' | grep -qx 'also 40001'")
+          # A process with CAP_NET_RAW forges a datagram from the host to the
+          # published port; the echo must not reach the host port it names.
+          forge = "ip netns exec a python3 ${./udp_forge.py} ${(hostLink "a").hostAddressIPv4} 40001 ${(hostLink "a").nsAddressIPv4} 5300"
+          client.succeed(f"{forge} | grep -qx blocked")
+          client.succeed("sleep 1")
+          answered, unasked = re.findall(r"packets (\d+)", client.succeed("nft list chain inet udpveth seen"))
+          assert int(answered) > 0 and int(unasked) == 0, f"udp to the host: answers {answered}, unasked {unasked}"
           # connectToHost: a reaches host port 9000 at its own 127.0.0.1, and nothing else.
           client.wait_until_succeeds("curl -sf --max-time 3 http://127.0.0.1:9001 >/dev/null")
           client.succeed("ip netns exec a curl -sf --max-time 3 http://127.0.0.1:9000 >/dev/null")
