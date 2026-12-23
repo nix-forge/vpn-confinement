@@ -425,6 +425,19 @@ in
           client.fail("ip netns exec a curl -sf --max-time 3 http://127.0.0.1:9001")
           client.fail("ip netns exec b curl -sf --max-time 3 http://127.0.0.1:9000")
 
+      with subtest("a confined lookup after the host restarts nscd stays in the tunnel"):
+          # nscd recreates /run/nscd on every restart. A lookup from inside
+          # chatter-a's mount and network namespaces must still use the
+          # namespace resolver; one through the host's nscd would reach the
+          # ISP resolver and show up in the capture.
+          client.succeed("systemctl restart nscd.service")
+          client.wait_until_succeeds("test -S /run/nscd/socket")
+          pid = client.succeed("systemctl show chatter-a -p MainPID --value").strip()
+          python = client.succeed("readlink -f $(command -v python3)").strip()
+          inside = f"nsenter -t {pid} -m -n {python} -c"
+          client.succeed(f"{inside} 'import socket; socket.getaddrinfo(\"nscd-restart.test\", 80)'")
+          client.fail(f"{inside} 'import os, sys; sys.exit(not os.path.exists(\"/run/nscd/socket\"))'")
+
       with subtest("everything the client sent was WireGuard or link control"):
           # Positive controls: unconfined host traffic must show up.
           client.succeed("curl -s --max-time 3 http://${control4}:8080 | grep -q canary")

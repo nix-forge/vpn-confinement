@@ -213,6 +213,24 @@ in
               assert not r["otherProcesses"], f"{unit} sees other processes: {r['otherProcesses']}"
           assert report("probe-root")["uid"] == 0 and report("probe-login")["user"] == "alice"
 
+      with subtest("host daemons that recreate their sockets stay unreachable"):
+          # nscd removes /run/nscd on every restart, and a container engine
+          # can start after the service. Neither may appear in a running
+          # service's /run.
+          inode = machine.succeed("stat -c %i /run/nscd")
+          machine.succeed("systemctl restart nscd.service")
+          machine.wait_until_succeeds("test -S /run/nscd/socket")
+          assert machine.succeed("stat -c %i /run/nscd") != inode, "nscd kept its runtime directory"
+          machine.succeed("systemd-run --unit fake-docker nc -lkU /run/docker.sock")
+          # Writable by every user, so only the private /run can keep it out.
+          machine.wait_until_succeeds("test -S /run/docker.sock && chmod 666 /run/docker.sock")
+          since = machine.succeed("date +%s.%N").strip()
+          for unit in probes:
+              machine.wait_until_succeeds(f"jq -e '.time > {since}' /var/lib/{unit}/report.json")
+              r = report(unit)
+              for endpoint in ["systemBus", "nscd", "containerEngine"]:
+                  assert not r[endpoint], f"{unit} reached {endpoint} after it was recreated: {r}"
+
       with subtest("confined services still log and report readiness"):
           # probe-baseline (Type=notify) became active above only through READY=1.
           for unit in probes:
@@ -261,6 +279,11 @@ in
           )
           example = doctor("downloads")
           assert example["services"]["transmission"]["processAttached"], example
+          # The daemon runs under its own RootDirectory; its /run is still private.
+          pid = machine.succeed("systemctl show transmission -p MainPID --value").strip()
+          ls = machine.succeed("dirname $(readlink -f $(command -v ls))").strip() + "/ls"
+          seen = machine.succeed(f"nsenter -t {pid} -m -r {ls} -A /run").split()
+          assert "systemd" in seen and not {"dbus", "nscd", "user"} & set(seen), f"transmission sees the host's /run: {seen}"
           machine.succeed("systemctl restart wireguard-wg-downloads.service")
           machine.wait_for_unit("transmission.service")
           machine.wait_until_succeeds(f"curl -s -o /dev/null -w '%{{http_code}}' {rpc} | grep -qx 401")

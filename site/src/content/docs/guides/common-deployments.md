@@ -131,6 +131,12 @@ for local addresses, it grants to the confined service: keep authentication on
 and use API keys. A `connectToHost` port cannot also be a `publishToHost` or
 `ingress.fromTunnel` port of the same namespace.
 
+A host service on a Unix socket under `/run`, such as PostgreSQL, needs no
+port: list its directory in
+[`vpn.hostRuntimePaths`](../security-exceptions/#host-runtime-paths), for
+example `systemd.services.myapp.vpn.hostRuntimePaths = [ "/run/postgresql" ];`.
+Confined services otherwise see an empty `/run`.
+
 ## High assurance
 
 `securityProfile = "highAssurance"` suits services with a known, narrow set of

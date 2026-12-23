@@ -112,8 +112,8 @@ let
       resolvConf = vpnLib.resolvConf pkgs name ns.dns;
       nsswitchConf = pkgs.writeText "vpn-confinement-nsswitch.conf" vpnLib.nsswitchConf;
       # systemd-resolved replaces its files by rename, which would detach a
-      # bind mount on them. The /run/systemd tmpfs keeps the namespace files
-      # in place, also where /etc/resolv.conf links into it.
+      # bind mount on them. The private /run keeps the namespace files in
+      # place, also where /etc/resolv.conf links into it.
       ipc = vpnLib.ipcSandbox ns.dns.allowHostResolverIPC;
       sandbox = ipc // {
         BindReadOnlyPaths =
@@ -123,7 +123,9 @@ let
             "/run/systemd/resolve/stub-resolv.conf"
             "/run/systemd/resolve/resolv.conf"
           ]
-          ++ [ "${nsswitchConf}:/etc/nsswitch.conf" ];
+          ++ [ "${nsswitchConf}:/etc/nsswitch.conf" ]
+          # No "-": a missing path fails the start instead of hiding it.
+          ++ config.vpn.hostRuntimePaths;
       };
       active = cfg.enable && config.vpn.enable && name != null;
       # Raw definitions: reading a merged serviceConfig here would recurse.
@@ -156,6 +158,20 @@ let
           default = if ns != null && ns.securityProfile == "highAssurance" then "strict" else "baseline";
           defaultText = lib.literalMD ''`"strict"` in highAssurance namespaces, otherwise `"baseline"`'';
           description = "Service sandboxing preset applied on top of confinement.";
+        };
+        hostRuntimePaths = mkOption {
+          type = types.listOf vpnTypes.runtimePath;
+          default = [ ];
+          example = [ "/run/postgresql" ];
+          description = ''
+            Host paths under /run to bind read-only into the service's
+            otherwise empty /run, such as a database socket directory or a
+            secret. Unix sockets in them stay connectable, and whatever
+            listens there acts outside the namespace: list only what the
+            service needs. A missing path fails the start. The bind keeps the
+            directory the host had at start; if the host deletes and recreates
+            it, restart the service. Prefer a directory to a socket file.
+          '';
         };
         restrictBind = mkOption {
           type = types.bool;

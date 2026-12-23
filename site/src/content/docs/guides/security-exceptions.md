@@ -99,15 +99,34 @@ These hand the service a host connection that the namespace does not control:
   not checked further, though one in a directory the service can write could
   be replaced with a link to a socket;
 - `BindPaths` or `BindReadOnlyPaths` whose source lies under a path the module
-  masks, such as `/run/systemd`, `/run/user`, `/run/dbus`, `/run/nscd`, the Nix
-  daemon socket or a container engine socket (`/var/run` counts as `/run`), or
-  under `/proc` or `/dev/fd`, whose paths can lead back to host files.
-  Binding a path onto itself, such as `/run`, keeps the deeper masks;
+  hides, such as anything under `/run` (`/var/run` counts as `/run`), the Nix
+  daemon socket or the Incus state directory, or under `/proc` or `/dev/fd`,
+  whose paths can lead back to host files. A bind of `/run` onto itself
+  replaces the private `/run` with the host's. List the host paths under `/run`
+  that the service needs in `vpn.hostRuntimePaths` instead;
 - any of the paths above written with quotes, C escapes such as `\x2f`,
   specifiers such as `%t`, or `//`, `.` and `..` parts: systemd decodes these,
   and the check does not;
 - `RootDirectory` and `RootImage`: under another root the module's masks name
   paths that do not exist, and the new root may hold host sockets.
+
+### Host runtime paths
+
+`vpn.hostRuntimePaths` binds host paths under `/run` read-only into the
+service's private `/run`, for example a database socket directory:
+
+```nix
+systemd.services.myapp.vpn.hostRuntimePaths = [ "/run/postgresql" ];
+```
+
+Unix sockets in these paths stay connectable, and the daemon behind them acts
+outside the namespace: list only what the service needs, and only daemons that
+make no outbound connections for it. Prefer a directory to a socket file. The
+bind keeps the directory or file the host had when the service started; if the
+host deletes and recreates it, the service sees the old one, without the new
+socket, until it restarts. A missing path fails the start. Evaluation rejects
+`/run/systemd`, `/run/nscd` and `/run/dbus`, and the doctor lists every entry
+as an exception.
 
 ### What `servicePolicy = "enforced"` checks
 

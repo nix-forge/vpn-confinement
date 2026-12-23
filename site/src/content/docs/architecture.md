@@ -45,8 +45,9 @@ For each `connectToHost.tcp` port, a socket unit listens on `127.0.0.1:<port>`
 inside the namespace and hands each connection to `systemd-socket-proxyd` in the
 host namespace, which connects to the host's `127.0.0.1:<port>`. Each proxy runs
 as its own dynamic user without capabilities, may reach only loopback addresses,
-and gets the confined services' host IPC masks. No route or firewall rule
-changes. What the host application does next is outside the module; see
+and gets the confined services' private `/run` and host IPC masks. No route or
+firewall rule changes. What the host application does next is outside the
+module; see
 [Connections to the host](../guides/security-exceptions/#connections-to-the-host).
 
 ## Service attachment
@@ -74,21 +75,26 @@ The baseline sandbox for every confined service:
   main process becomes PID 1 and must handle `SIGTERM`, or stopping waits for
   `TimeoutStopSec`; set `PrivatePIDs = false` otherwise. `Type = "forking"`
   services are skipped;
-- replaces `/run/systemd` with an empty read-only directory and binds back only
-  the journal and notify sockets, the `DynamicUser` user database, the
-  `sd_booted()` marker and the namespace's resolver files, so the service cannot
-  ask the service manager or another systemd daemon to act for it;
-- makes known host daemon sockets inaccessible: user session buses and
-  managers under `/run/user`, the Nix daemon, container engines (Docker, Podman,
-  containerd, libvirt, Incus), Avahi, Tailscale, NetworkManager, dhcpcd and,
-  unless `dns.allowHostResolverIPC` is set, the system bus and nscd;
+- replaces `/run` with an empty read-only directory and binds back only the
+  journal and notify sockets, the `DynamicUser` user database, the
+  `sd_booted()` marker, the namespace's resolver files, `/run/current-system`,
+  the `/run/opengl-driver` links and the paths in `vpn.hostRuntimePaths`.
+  systemd adds the service's own `RuntimeDirectory` and credentials. The
+  service manager and the other systemd daemons, the system bus, nscd, user
+  session buses and managers under `/run/user`, container engines (Docker,
+  Podman, containerd, libvirt), Avahi, Tailscale, NetworkManager and dhcpcd
+  are all out of reach, also when their daemon starts after the service or
+  recreates its socket. `dns.allowHostResolverIPC` binds the system bus, nscd
+  and the systemd-resolved socket back;
+- makes the Nix daemon socket, the Incus and LXD state directories and the
+  NetworkManager and dhcpcd state inaccessible;
 - adds `AF_UNIX`, `AF_INET` and, when IPv6 is tunnelled, `AF_INET6` to
   `RestrictAddressFamilies`. Families the service module lists itself are merged
   in, and the result is
   [checked](../guides/security-exceptions/#address-families).
 
-Other host Unix sockets remain reachable through the filesystem; see the
-[threat model](../threat-model/#host-ipc). The remaining baseline settings use a
+Host Unix sockets outside `/run` remain reachable through the filesystem; see
+the [threat model](../threat-model/#host-ipc). The remaining baseline settings use a
 priority below `mkDefault`, so a service module's own values win.
 `vpn.hardeningProfile = "strict"` adds kernel, device, namespace and system-call
 restrictions.
@@ -101,7 +107,7 @@ Namespace nftables is the network enforcement mechanism.
 
 In both DNS modes each service gets a generated `/etc/resolv.conf` and
 `/etc/nsswitch.conf`, and nscd, systemd-resolved IPC and the system bus are
-inaccessible. Name resolution therefore uses the namespace's configured servers
+absent from its `/run`. Name resolution therefore uses the namespace's configured servers
 through the tunnel.
 
 `dns.mode = "strict"` (default) allows DNS only to `dns.servers` on port 53 and

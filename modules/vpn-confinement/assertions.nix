@@ -301,6 +301,27 @@ let
       groups = audit.privilegedGroups config.users.users service;
       libraryPath = service.environment.LD_LIBRARY_PATH or null;
       interfaces = serviceConfig.RestrictNetworkInterfaces or [ ];
+      # /run paths the service names but cannot see in its private /run.
+      hiddenRuntime = optionals (ns != null) (
+        builtins.filter (path: !audit.runtimeVisible serviceConfig path) (
+          audit.runtimeReferences service.environment serviceConfig
+        )
+      );
+      hiddenRuntimeDirectories = lib.unique (
+        map (
+          path: "/run/${builtins.head (lib.splitString "/" (lib.removePrefix "/run/" path))}"
+        ) hiddenRuntime
+      );
+      # Host paths under /run that would give the service the host resolver
+      # or service manager; dns.allowHostResolverIPC is the explicit exception.
+      resolverPaths = builtins.filter (
+        path:
+        builtins.any (ipc: lib.hasPrefix "${ipc}/" "${path}/" || lib.hasPrefix "${path}/" "${ipc}/") [
+          "/run/systemd"
+          "/run/nscd"
+          "/run/dbus"
+        ]
+      ) service.vpn.hostRuntimePaths;
       # Validated namespaces reject these; balanced namespaces warn. An
       # exception flag allows the risk outside enforced and silences it.
       risks =
@@ -381,7 +402,7 @@ let
               {
                 when = hostSockets != [ ];
                 flag = "allowHostSockets";
-                message = "${s} reaches host sockets outside namespace ${toString name}: ${concatStringsSep ", " hostSockets}. Confine activation sockets to the same namespace, keep OpenFile= and Standard*=file: targets under /var/log or /var/lib, do not bind paths the sandbox masks, write these paths without quotes, escapes or specifiers, and do not set RootDirectory or RootImage.";
+                message = "${s} reaches host sockets outside namespace ${toString name}: ${concatStringsSep ", " hostSockets}. Confine activation sockets to the same namespace, keep OpenFile= and Standard*=file: targets under /var/log or /var/lib, bind host paths under /run through vpn.hostRuntimePaths and no other paths the sandbox masks, write these paths without quotes, escapes or specifiers, and do not set RootDirectory or RootImage.";
               }
             ]
           );
@@ -401,6 +422,13 @@ let
               )
             )
             "${s} requires a literal User without systemd specifiers or whitespace for non-root validation. Set a dedicated non-root User or use DynamicUser without User."
+          )
+          (check (resolverPaths == [ ])
+            "${s}.vpn.hostRuntimePaths includes ${concatStringsSep ", " resolverPaths}, which reaches the host resolver or service manager outside the tunnel. Remove it${
+              lib.optionalString (
+                !highAssurance
+              ) "; to accept host name resolution, set dns.allowHostResolverIPC = true on the namespace instead"
+            }."
           )
           (check (allowed "allowRoot" || !root)
             "${s} is in namespace ${toString name} and must run non-root, because a root process can leave confinement through root-owned host files and IPC. Set serviceConfig.DynamicUser = true or a dedicated non-root serviceConfig.User. ${hint "allowRoot"}"
@@ -445,6 +473,9 @@ let
         ++
           optional (libraryPath != null && !lib.hasInfix "vpn-confinement-nss-systemd" (toString libraryPath))
             "${s}.environment.LD_LIBRARY_PATH replaces the module's nss-systemd path, so DynamicUser and userdb names no longer resolve inside the namespace. Append ${vpnLib.nssSystemd pkgs config.systemd.package}/lib to it."
+        ++
+          optional (hiddenRuntime != [ ])
+            "${s} names ${concatStringsSep ", " hiddenRuntime}, which it cannot see: confined services get an empty read-only /run with only their RuntimeDirectory, credentials and bound paths. If it needs that host socket or file, bind it with systemd.services.${lib.strings.escapeNixIdentifier unitName}.vpn.hostRuntimePaths = [ ${concatStringsSep " " (map builtins.toJSON hiddenRuntimeDirectories)} ];"
         ++
           optional (interfaces != [ ] && interfaces != "")
             "${s}.RestrictNetworkInterfaces resolves interface names in the service manager's namespace and may block VPN traffic. Use namespace nftables for network policy.";

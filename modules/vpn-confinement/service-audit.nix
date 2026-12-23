@@ -239,6 +239,58 @@ in
   # Capability names from CapabilityBoundingSet and AmbientCapabilities.
   inherit capabilities;
 
+  # Paths under /run that a service names in its environment, commands and
+  # path settings (%t is /run for system units). PID 1 reads EnvironmentFile
+  # and LoadCredential sources on the host, so they are not listed.
+  runtimeReferences =
+    environment: serviceConfig:
+    let
+      values =
+        lib.attrValues environment
+        ++ lib.concatMap (field: toList (serviceConfig.${field} or [ ])) (
+          commandFields
+          ++ [
+            "Environment"
+            "ReadWritePaths"
+            "ReadOnlyPaths"
+            "PIDFile"
+            "WorkingDirectory"
+          ]
+        );
+      found =
+        text:
+        map (match: "/run/${builtins.elemAt match 2}") (
+          builtins.filter builtins.isList (
+            builtins.split "(^|[^A-Za-z0-9_./])(/var/run|/run|%t)/([A-Za-z0-9_.@+-]+(/[A-Za-z0-9_.@+-]+)*)" text
+          )
+        );
+    in
+    lib.unique (lib.concatMap (value: found (toString value)) (builtins.filter (v: v != null) values));
+
+  # Whether a service sees path under its private /run: it lies in one of
+  # the given bind destinations, its RuntimeDirectory or its credentials.
+  runtimeVisible =
+    serviceConfig: path:
+    let
+      destination =
+        entry:
+        let
+          parts = lib.splitString ":" (lib.removePrefix "-" entry);
+        in
+        canonical (builtins.elemAt (parts ++ [ (builtins.head parts) ]) 1);
+      visible = [
+        "/run/credentials"
+      ]
+      ++ map (directory: "/run/${directory}") (
+        lib.concatMap (lib.splitString ":") (systemdWords (serviceConfig.RuntimeDirectory or [ ]))
+      )
+      ++ map destination (
+        systemdWords (serviceConfig.BindPaths or [ ])
+        ++ systemdWords (serviceConfig.BindReadOnlyPaths or [ ])
+      );
+    in
+    builtins.any (parent: within parent path) visible;
+
   # Balanced profile: capabilities that can leave confinement, and
   # numeric, inverted or escaped forms that the audit cannot read.
   unsafeCapabilities =

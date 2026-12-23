@@ -46,6 +46,14 @@ in
     string "keyFile"
       "quoted absolute path (a Nix path literal such as ./wg.key copies the key into the world-readable Nix store)"
       (lib.hasPrefix "/");
+  # A path the sandbox binds from the host's /run: plain components only,
+  # so it cannot name another place or carry systemd syntax.
+  runtimePath = string "runtimePath" "absolute path under /run/ without . or .. components" (
+    value:
+    builtins.match "/run(/[A-Za-z0-9_.@+-]+)+" value != null
+    && !builtins.elem "." (lib.splitString "/" value)
+    && !builtins.elem ".." (lib.splitString "/" value)
+  );
   addressFamily = pattern "addressFamily" "address family name such as AF_NETLINK" "AF_[A-Z0-9]+";
   fwMark = lib.types.ints.between 1 4294967295;
 }

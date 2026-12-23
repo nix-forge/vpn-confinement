@@ -566,20 +566,29 @@ in
             || proxy ? NetworkNamespacePath
             || !lib.hasPrefix "vpnc-host-" proxy.User
             || proxy.User == units."vpn-confinement-host@connect-9001".serviceConfig.User
-            || !builtins.elem "-/run/dbus" proxy.InaccessiblePaths
+            || proxy.TemporaryFileSystem != [ "/run:ro" ]
+            || builtins.elem "-/run/dbus" proxy.BindReadOnlyPaths
           )
           "connectToHost does not listen on 127.0.0.1:9000 in the namespace, or its proxy is not localhost-only, sandboxed and on its own user"
+      ++ lib.optional (
+        lib.subtractLists units.families-merged.serviceConfig.RestrictAddressFamilies [
+          "AF_UNIX"
+          "AF_INET"
+          "AF_NETLINK"
+          "AF_PACKET"
+        ] != [ ]
+      ) "RestrictAddressFamilies is not the union of the module, the service and vpn.extraAddressFamilies"
       ++
         lib.optional
           (
-            lib.subtractLists units.families-merged.serviceConfig.RestrictAddressFamilies [
-              "AF_UNIX"
-              "AF_INET"
-              "AF_NETLINK"
-              "AF_PACKET"
-            ] != [ ]
+            let
+              sandbox = units.runtime-bound.serviceConfig;
+            in
+            !builtins.elem "/run/postgresql" sandbox.BindReadOnlyPaths
+            || !builtins.elem "/run:ro" sandbox.TemporaryFileSystem
+            || builtins.elem "-/run/nscd" units.plain.serviceConfig.BindReadOnlyPaths
           )
-          "RestrictAddressFamilies is not the union of the module, the service and vpn.extraAddressFamilies";
+          "a confined service does not get a private /run with vpn.hostRuntimePaths bound back, and nothing else";
     cases =
       services {
         privileged = {
@@ -679,6 +688,43 @@ in
         sandbox-forced-balanced = {
           service.serviceConfig.InaccessiblePaths = lib.mkForce [ ];
           warn = [ "drops vpn-confinement sandbox entries" ];
+        };
+        private-run-forced = {
+          service = {
+            serviceConfig.TemporaryFileSystem = lib.mkForce [ ];
+            vpn.hostRuntimePaths = [ "/run/postgresql" ];
+            serviceConfig.BindReadOnlyPaths = lib.mkForce [ ];
+          };
+          warn = [
+            "TemporaryFileSystem=/run:ro"
+            "BindReadOnlyPaths=/run/postgresql"
+          ];
+        };
+        # A confined service sees only its own and the listed /run paths.
+        runtime-hidden = {
+          service.serviceConfig.ExecStart = "${bin "cat"} --socket=/run/app-socket/app.sock";
+          warn = [ ''systemd.services.runtime-hidden.vpn.hostRuntimePaths = [ "/run/app-socket" ];'' ];
+        };
+        runtime-own = {
+          service = {
+            serviceConfig = {
+              RuntimeDirectory = "runtime-own";
+              ExecStart = "${bin "sleep"} infinity /run/runtime-own/pid %t/runtime-own/x";
+            };
+            environment.APP_CREDENTIALS = "/run/credentials/runtime-own.service/key";
+          };
+          noWarn = [ "" ];
+        };
+        runtime-bound = {
+          service = {
+            vpn.hostRuntimePaths = [ "/run/postgresql" ];
+            environment.PGHOST = "/run/postgresql";
+          };
+          noWarn = [ "" ];
+        };
+        runtime-resolver = {
+          service.vpn.hostRuntimePaths = [ "/run/nscd" ];
+          expect = [ "reaches the host resolver" ];
         };
         # The command comes from a packaged unit the check cannot see.
         packaged = {
