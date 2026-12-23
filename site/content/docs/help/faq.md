@@ -22,7 +22,8 @@ out.
 
 ## Can I use OpenVPN or Tailscale?
 
-No, only WireGuard.
+No, only WireGuard. The [comparison](../concepts/comparison.md#why-no-openvpn) says
+why, and what to use instead.
 
 ## Can I keep using systemd-networkd?
 
@@ -31,9 +32,14 @@ backend, so keep `networking.wireguard.useNetworkd = false`.
 
 ## Can I run a single command through the VPN?
 
-Yes, with [`vpn-confinement-run`](../guides/run-a-command.md). Desktop apps do
-not work. See the [comparison](../concepts/comparison.md) for a project that runs
-them.
+Yes, with [`vpn-confinement-run`](../guides/run-a-command.md). With `--desktop`,
+it also runs [desktop apps](../guides/run-a-command.md#run-a-desktop-app) on
+Wayland.
+
+## Can I use it for containers?
+
+Yes, for [Podman containers](../guides/containers.md) in
+`virtualisation.oci-containers`.
 
 ## Why does it reject my endpoint's host name?
 
@@ -68,8 +74,3 @@ Run the check in the [quick start](../quick-start.mdx#switch-and-check), then
 [watch from outside](https://github.com/nix-forge/vpn-confinement/blob/main/tests/vm/leaks.nix):
 a second virtual machine records everything the host sends, from boot onward,
 and the test fails if anything other than WireGuard traffic leaves.
-
-## How is this different from Maroka-chan/VPN-Confinement?
-
-They are separate projects with similar names. See the
-[comparison](../concepts/comparison.md#maroka-chanvpn-confinement).

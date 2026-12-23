@@ -33,8 +33,8 @@ that a key is exposed. Other problems mean something is stopped, which fails clo
 Exit status `0` means no problems, `1` problems found, and `2` invalid arguments
 or no root access. `exception:` lines list the
 [security exceptions](./security-exceptions.md) that are set, including each
-`connectToHost.tcp` port, which reaches a host service outside the tunnel and
-egress policy; they do not change the exit status. `--help` lists the JSON fields.
+`connectToHost.tcp` and `connectToLan.tcp` port, which reaches a service outside
+the tunnel and egress policy; they do not change the exit status. `--help` lists the JSON fields.
 
 ## What it checks
 
@@ -58,12 +58,13 @@ the rest, so one failure gives one problem:
    compared, because the doctor does not open it;
 7. each confined service is running unless nothing wants it, its process is in
    the namespace and sees the namespace `resolv.conf` (compared by inode,
-   without reading either file);
-8. activation sockets and those of `connectToHost` listen in the namespace and
+   without reading either file). The same applies to containers;
+8. activation sockets and those of `connectToHost` and `connectToLan` listen in the namespace and
    are not failed or stopped, and the host sockets of `publishToLocalhost` and
    `publishToLan` are active;
 9. endpoints that are host names have been resolved, and the unit that keeps
-   them up to date is not failing.
+   them up to date is not failing;
+10. with `portForwarding`, the firewall has exactly one forwarded port.
 
 The command never reads private or preshared keys, sends no network traffic,
 changes no rule and restarts no unit. Its output contains local network

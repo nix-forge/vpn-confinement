@@ -279,6 +279,12 @@ let
               ) "; to accept host name resolution, set dns.allowHostResolverIPC = true on the namespace instead"
             }."
           )
+          (check (service.vpn.forwardedPortVariable == null || (ns != null && ns.portForwarding.enable))
+            "${s}.vpn.forwardedPortVariable needs services.vpnConfinement.namespaces.${toString name}.portForwarding.enable = true."
+          )
+          (check (service.vpn.forwardedPortVariable == null || !service.vpn.restrictBind)
+            "${s}.vpn.restrictBind cannot allow the port of vpn.forwardedPortVariable, which is known only at run time. Set only one of them."
+          )
           (check (allowed "allowRoot" || !root)
             "${s} is in namespace ${toString name} and must run non-root, because a root process can leave confinement through root-owned host files and IPC. Set serviceConfig.DynamicUser = true or a dedicated non-root serviceConfig.User. ${hint "allowRoot"}"
           )
@@ -383,12 +389,28 @@ let
         ) units
       );
   confined = filterAttrs (_: unit: unit.vpn.enable);
-  serviceFindings = mapAttrsToList checkService (confined services);
+  # Units of containers. Their vpn.enable is an option of the container, and
+  # the advice for services would lead to a container without its checks.
+  containers = mapAttrsToList (
+    _: container: container.serviceName
+  ) config.virtualisation.oci-containers.containers;
+  containerFindings = map (
+    name:
+    check false "systemd.services.${name}.vpn.enable confines Podman and not the container. Set virtualisation.oci-containers.containers.<name>.vpn.enable instead."
+  ) (builtins.filter (name: services.${name}.vpn.enable or false) containers);
+  serviceFindings = mapAttrsToList checkService (removeAttrs (confined services) containers);
+  # Without this check the setting would have no effect at all.
+  portWithoutNamespace = mapAttrsToList (
+    name: _:
+    check false "systemd.services.${name}.vpn.forwardedPortVariable needs vpn.enable = true on the same service. A container cannot use it."
+  ) (filterAttrs (_: unit: !unit.vpn.enable && unit.vpn.forwardedPortVariable != null) services);
 in
 {
   assertions =
     lib.concatMap (finding: finding.assertions) serviceFindings
-    ++ lib.concatLists (mapAttrsToList checkSocket (confined sockets));
+    ++ lib.concatLists (mapAttrsToList checkSocket (confined sockets))
+    ++ containerFindings
+    ++ portWithoutNamespace;
   warnings =
     lib.concatMap (finding: finding.warnings) serviceFindings
     ++ rawJoinWarnings "services" "serviceConfig" services

@@ -22,7 +22,7 @@ separate trust concerns. See [WireGuard limitations](https://www.wireguard.com/k
 | No fallback during outage or restart | Namespace routing, interface-scoped policy, `BindsTo` and `PartOf` | Reachability is not the same as systemd unit state |
 | DNS stays in the tunnel | Generated resolver files, blocked host resolver IPC, DNS port rules | Encrypted DNS through allowed tunnel egress can bypass resolver choice |
 | No IPv6 leak | IPv6 disabled by default via sysctls, nftables and address families | Tunnelled IPv6 needs a provider address and routes |
-| Host addresses stay hidden | `ProtectProc`, `PrivatePIDs` unless the service has a dynamic user whose name nothing else uses or is `Type = "forking"`, blocked network-manager and systemd sockets | Hostname, `/etc/machine-id` and static configuration in `/etc` and the Nix store, such as hosts entries, static addresses and saved network names, remain readable |
+| Host addresses stay hidden | `ProtectProc`, `PrivatePIDs` unless the service has a dynamic user whose name nothing else uses or is `Type = "forking"`, blocked network-manager and systemd sockets | Host name, `/etc/machine-id` and static configuration in `/etc` and the Nix store, such as hosts entries, static addresses and saved network names, remain readable |
 | Host ingress is explicit | Optional veth, host-source rules, forward drop in the host namespace | Replies to permitted connections can carry application data |
 | A compromised service has few privileges | Non-root, unshared service user, no capabilities, systemd sandbox, private read-only `/run` with an allowlist | Upstream modules and user overrides can change effective settings |
 
@@ -66,12 +66,12 @@ defense.
 ## Explicit exceptions
 
 Each [security exception](../reference/security-exceptions.md) weakens a guarantee
-and is off by default. `connectToHost.tcp` also lets the service open
-connections to chosen host loopback ports, where the host application acts for
+and is off by default. `connectToHost.tcp` and `connectToLan.tcp` also let the
+service open connections to chosen ports, where the application there acts for
 it with whatever trust it gives local clients. Whatever that application sends
 onward, such as a host proxy's connections, leaves on the host network outside
 the tunnel and the egress policy; see
-[Connections to the host](../reference/security-exceptions.md#connections-to-the-host).
+[Connections to the host](../reference/security-exceptions.md#connections-to-the-host-and-the-lan).
 `publishToLocalhost` and `publishToLan` make every client look local to the
 service: keep its login on for local clients.
 Answering a host connection is not a claim that every byte the application
@@ -94,7 +94,10 @@ services. They cannot establish the absence of every kernel vulnerability, host
 IPC path, application bug, or administrator override.
 
 The module does not provide HTTPS inspection, a full application sandbox,
-protection against compromised host root, provider port-forwarding leases, or
-OpenVPN or container backends. It supports NixOS unstable and the current stable
+protection against compromised host root, or OpenVPN. It does not check what runs
+in a container image, and a desktop program shares your display and sound
+servers; see
+[Containers](../reference/security-exceptions.md#containers) and
+[Desktop programs](../reference/security-exceptions.md#desktop-programs). It supports NixOS unstable and the current stable
 release. The networkd backend (`networking.wireguard.useNetworkd`) fails
 evaluation.

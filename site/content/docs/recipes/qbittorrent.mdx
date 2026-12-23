@@ -24,7 +24,9 @@ save this file next to your configuration and import it:
 
 ### Save the provider's file
 
-Paste the contents of your provider's WireGuard file into the editor:
+Paste the contents of your provider's WireGuard file into the editor. If you want
+a [forwarded port](#forward-a-port) from Proton VPN, you need a paid plan: create
+the file with **NAT-PMP (Port Forwarding)** on, and choose a P2P server.
 
 ```bash
 sudo install -d -m 0700 /var/lib/vpn-confinement
@@ -73,8 +75,8 @@ ssh -L 8080:localhost:8080 you@your-nixos-host
 
 ## Open the UI on your LAN
 
-Publish the port to the LAN instead of localhost, and set a permanent password
-first:
+Set a permanent password first. Then replace the `publishToLocalhost.tcp` line in
+`qbittorrent.nix` with this one, which includes `localhost`:
 
 ```nix
 services.vpnConfinement.namespaces.torrents.publishToLan.tcp = [ 8080 ];
@@ -97,6 +99,18 @@ services.vpnConfinement.namespaces.torrents.ingress.fromTunnel = {
   udp = [ 51413 ];
 };
 ```
+
+If your provider assigns a changing port over NAT-PMP, as Proton VPN does, let the
+module request it instead:
+
+```nix
+services.vpnConfinement.namespaces.torrents.portForwarding.enable = true;
+systemd.services.qbittorrent.vpn.forwardedPortVariable = "QBT_TORRENTING_PORT";
+```
+
+Remove `services.qbittorrent.torrentingPort` if you have set it, because it wins
+over the variable. `sudo vpn-confinement-doctor torrents` shows the port. In both
+cases, turn off UPnP / NAT-PMP in qBittorrent's connection settings.
 
 See [Accept incoming connections](../guides/incoming-ports.md) for the details.
 

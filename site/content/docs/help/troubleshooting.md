@@ -58,6 +58,16 @@ machines may reach the `publishToHost` ports through the host.
 Set `flushRuleset = false`, then run the doctor's fix, which reloads
 only that table.
 
+### The provider forwards no port
+
+Check that your plan includes port forwarding, that it was on when you created the
+WireGuard file, and that the server supports it. If your provider is not Proton
+VPN, set `portForwarding.gateway` to its address. Then read the log:
+
+```bash
+journalctl -b -u vpn-confinement-port-forwarding@vpn
+```
+
 ## Web UI and host access
 
 ### The host cannot open the web UI
@@ -89,7 +99,8 @@ Port 53 is published for TCP only, and most forwarders try UDP first. List it in
 ### The service cannot reach a host service
 
 This is intended. Add the port to
-[`connectToHost.tcp`](../guides/host-services.md).
+[`connectToHost.tcp`](../guides/host-services.md). For another machine on your
+LAN, use `connectToLan.tcp`.
 
 ### A file or socket under /run is missing
 
@@ -111,9 +122,9 @@ host names.
 The networkd backend cannot move WireGuard interfaces into a namespace. Set it
 to `false`. The rest of your network can stay on systemd-networkd.
 
-### `connectToHost.tcp` rejects port 53 or 853
+### `connectToHost.tcp` or `connectToLan.tcp` rejects port 53 or 853
 
-A resolver on the host would look up names outside the tunnel. Use your
+A resolver on the host or the LAN would look up names outside the tunnel. Use your
 provider's resolver in `dns.servers`.
 
 ### The service user is rejected or causes a warning

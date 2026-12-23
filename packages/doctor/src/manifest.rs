@@ -34,8 +34,14 @@ pub struct Namespace {
     /// The provider's file, if the tunnel comes from one. `peers` is then empty.
     #[serde(deserialize_with = "Option::deserialize")]
     pub config_file: Option<String>,
+    /// Units of containers. Their main process is Podman's monitor, outside the
+    /// namespace; its children are the container.
+    pub containers: Vec<String>,
     pub dns: String,
     pub exceptions: Vec<String>,
+    /// The set of the namespace table that holds the port from the provider.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub forwarded_ports_set: Option<String>,
     /// Sockets without `vpn.enable` that listen in the namespace.
     pub helper_sockets: Vec<String>,
     #[serde(deserialize_with = "Option::deserialize")]
@@ -123,6 +129,8 @@ pub struct Units {
     pub endpoint_pinning: Option<String>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub endpoint_resolver: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub port_forwarding: Option<String>,
     pub netns: String,
     pub wireguard: String,
 }

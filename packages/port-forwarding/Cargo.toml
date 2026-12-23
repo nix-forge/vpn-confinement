@@ -1,0 +1,20 @@
+[package]
+name = "vpn-confinement-port-forwarding"
+version = "0.1.0"
+edition = "2024"
+description = "Keep a VPN provider's forwarded port open over NAT-PMP"
+license = "MIT"
+repository = "https://github.com/nix-forge/vpn-confinement"
+publish = false
+
+# Hosts that enable portForwarding build this crate: keep the list short.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+doc_markdown = "allow" # WireGuard is a name, not code.

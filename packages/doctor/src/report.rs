@@ -94,6 +94,8 @@ pub struct Report<'a> {
     pub firewall: Option<TableState>,
     pub host_forward_guard: Option<TableState>,
     pub endpoint_pinning: Option<TableState>,
+    /// The port that the provider forwards now.
+    pub forwarded_port: Option<u16>,
     pub interfaces: Option<BTreeMap<String, Interface>>,
     pub ipv6_disabled: Option<bool>,
     #[serde(rename = "routesIPv4")]
@@ -179,6 +181,9 @@ impl fmt::Display for Report<'_> {
                     published.to, published.port
                 )?;
             }
+        }
+        if let Some(port) = self.forwarded_port {
+            write!(f, "\n  forwarded by the provider: port {port}")?;
         }
         for problem in &self.problems {
             let label = match problem.severity {

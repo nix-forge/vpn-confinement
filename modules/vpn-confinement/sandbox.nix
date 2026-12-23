@@ -74,6 +74,16 @@ rec {
         ++ [ "${nsswitchConf}:/etc/nsswitch.conf" ];
     };
 
+  # The same for a container. Podman would write the host's address into
+  # /etc/hosts, as host.containers.internal.
+  containerVolumes = name: ns: [
+    "${resolvConf name ns}:/etc/resolv.conf:ro"
+    "${pkgs.writeText "vpn-confinement-hosts" ''
+      127.0.0.1 localhost
+      ::1 localhost
+    ''}:/etc/hosts:ro"
+  ];
+
   # /run holds host IPC: the service manager and the other systemd daemons,
   # the system bus, nscd, user managers, container engines and network
   # managers. Units get an empty read-only /run with only the paths listed

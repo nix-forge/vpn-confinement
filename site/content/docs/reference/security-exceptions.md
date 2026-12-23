@@ -74,10 +74,10 @@ exception. Use `DynamicUser = true` or a dedicated system user. The module turns
 account or other unit uses, or is `Type = "forking"`. Units are all the check
 sees: a dynamic name must also be unique across packaged units and NixOS
 containers, and a forking service's static user must not be used by cron jobs,
-`su` or `sudo -u` sessions or SSH logins. A shared account with `PrivatePIDs` on passes, but
-both sides still share files: an unconfined process that loads configuration,
-plugins or scripts the confined service can write runs them with the host
-network.
+`su` or `sudo -u` sessions or SSH logins. A shared account with `PrivatePIDs` on
+passes, but both sides still share files: an unconfined process that loads
+configuration, plugins or scripts the confined service can write runs them with
+the host network.
 
 | Per-unit exception | Accepts | `balanced` | `highAssurance` | `servicePolicy = "enforced"` |
 | --- | --- | --- | --- | --- |
@@ -172,7 +172,7 @@ requires:
 It does not choose DNS, egress or filesystem presets, and cannot inspect runtime
 unit changes or what an application does with a reachable Unix socket.
 
-## Connections to the host
+## Connections to the host and the LAN
 
 [`connectToHost.tcp`](../guides/host-services.md) lets the
 service connect to host loopback ports. It needs no `allow*` option, and every
@@ -182,9 +182,32 @@ host network: a SOCKS or HTTP proxy, or any service that fetches URLs, carries
 the service's traffic outside the tunnel and its egress policy. Connect only to
 applications that do not make network requests on a client's behalf.
 
-Ports 53 and 853 fail evaluation: a host resolver there would resolve names
+[`connectToLan.tcp`](../guides/host-services.md#use-another-machine-on-your-lan)
+does the same for one port of one private address, and the same applies to what
+the other machine does. A router with a proxy, for example, leads around the
+tunnel.
+
+Ports 53 and 853 fail evaluation: a resolver there would resolve names
 outside the tunnel and bypass `dns.mode = "strict"`. Outside `highAssurance`,
 `dns.allowHostResolverIPC = true` accepts them, with the same consequence.
+
+## Containers
+
+A [container](../guides/containers.md) in a namespace is isolated by Podman, not
+by the module's sandbox, and its processes may be root there. Evaluation rejects
+the common settings that open the container to the host, and there is no option to
+accept them. It does not judge every one: check `devices` and `volumes` yourself.
+`highAssurance` and `servicePolicy = "enforced"` reject containers.
+
+## Desktop programs
+
+[`vpn-confinement-run --desktop`](../guides/run-a-command.md#run-a-desktop-app)
+connects a program to your Wayland compositor and your sound server, which run
+outside the namespace. Both act on requests: a hostile program could, for example,
+ask PulseAudio or PipeWire to load a module that connects to the network. The
+program runs as you, without your home directory. Files and sockets of yours in
+other places, except `/run`, stay within its reach.
+`highAssurance` namespaces reject it.
 
 ## Address families
 

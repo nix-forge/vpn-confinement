@@ -1,7 +1,7 @@
-# Single TCP ports forwarded between the host and a namespace by
-# systemd-socket-proxyd: a socket listens on one side, and its service
-# connects to 127.0.0.1 on the other. No packet is routed between the two, so
-# the host needs no IP forwarding and the namespace firewall no exception.
+# Single TCP ports forwarded between the host or its network and a namespace by
+# systemd-socket-proxyd: a socket listens on one side, and its service connects
+# to one address on the other. No packet is routed between the two, so the host
+# needs no IP forwarding and the namespace firewall no exception.
 {
   lib,
   config,
@@ -18,21 +18,45 @@ let
   namespaces = lib.filterAttrs (_: ns: ns.enable) cfg.namespaces;
   ipv6 = config.networking.enableIPv6;
 
+  # A proxy that listens in the namespace and connects from the host.
+  connect = kind: name: ns: listen: address: port: {
+    inherit
+      name
+      ns
+      port
+      address
+      ;
+    unit = names.proxyUnit "connect-${kind}" name listen;
+    socket = {
+      ListenStream = "127.0.0.1:${toString listen}";
+      NetworkNamespacePath = names.netnsPath name;
+    };
+    service = { };
+  };
+
   perNamespace = f: lib.concatLists (lib.mapAttrsToList f namespaces);
   proxies =
     # connectToHost: confined services reach a host port at their own 127.0.0.1.
     perNamespace (
       name: ns:
-      map (port: {
-        inherit name ns port;
-        unit = names.proxyUnit "connect-host" name port;
-        description = "host TCP port ${toString port} for VPN confinement namespace ${name}";
-        socket = {
-          ListenStream = "127.0.0.1:${toString port}";
-          NetworkNamespacePath = names.netnsPath name;
-        };
-        service = { };
-      }) (lib.unique ns.connectToHost.tcp)
+      map (
+        port:
+        connect "host" name ns port "127.0.0.1" port
+        // {
+          description = "host TCP port ${toString port} for VPN confinement namespace ${name}";
+        }
+      ) (lib.unique ns.connectToHost.tcp)
+    )
+    # connectToLan: the same for a port of another machine.
+    ++ perNamespace (
+      name: ns:
+      map (
+        entry:
+        connect "lan" name ns entry.localPort entry.address entry.port
+        // {
+          description = "TCP port ${toString entry.port} of ${entry.address} for VPN confinement namespace ${name}";
+        }
+      ) (lib.unique ns.connectToLan.tcp)
     )
     # publishToLocalhost and publishToLan: the other direction.
     ++ perNamespace (
@@ -46,6 +70,7 @@ let
           {
             inherit name ns;
             inherit (entry) port;
+            address = "127.0.0.1";
             unit = names.proxyUnit "publish-${to}" name entry.hostPort;
             description = "TCP port ${toString entry.port} of VPN confinement namespace ${name} on ${to} port ${hostPort}";
             socket = socket hostPort // {
@@ -99,7 +124,9 @@ let
     serviceConfig =
       sandbox.ipcMasks false
       // {
-        ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd 127.0.0.1:${toString proxy.port}";
+        ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd ${
+          if lib.hasInfix ":" proxy.address then "[${proxy.address}]" else proxy.address
+        }:${toString proxy.port}";
         DynamicUser = true;
         User = names.proxyUser proxy.unit;
         CapabilityBoundingSet = "";
@@ -114,9 +141,9 @@ let
           "AF_INET"
           "AF_INET6"
         ];
-        # The proxy itself connects to loopback only. Connections that the
+        # The proxy itself connects to one address only. Connections that the
         # socket accepted keep the socket's own filter.
-        IPAddressAllow = "localhost";
+        IPAddressAllow = proxy.address;
         IPAddressDeny = "any";
         SystemCallFilter = [ "@system-service" ];
       }
@@ -129,6 +156,23 @@ in
     systemd.services = units serviceUnit;
     networking.firewall.allowedTCPPorts = perNamespace (
       _: ns: map (entry: entry.hostPort) ns.publishToLan.tcp
+    );
+    # The host announces its own port: nothing in the namespace speaks mDNS.
+    services.avahi.extraServiceFiles = lib.listToAttrs (
+      map (
+        entry:
+        lib.nameValuePair "vpn-confinement-${toString entry.hostPort}" ''
+          <?xml version="1.0" standalone="no"?>
+          <!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+          <service-group>
+            <name replace-wildcards="yes">${lib.escapeXML entry.mdns.name}</name>
+            <service>
+              <type>${entry.mdns.type}</type>
+              <port>${toString entry.hostPort}</port>
+            </service>
+          </service-group>
+        ''
+      ) (lib.filter (entry: entry.mdns != null) (perNamespace (_: ns: ns.publishToLan.tcp)))
     );
   };
 }

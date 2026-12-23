@@ -51,6 +51,7 @@ let
           configFile = when (configFile != null) (names.configFileUnit name);
           endpointPinning = when pinning.enable (names.endpointPinningUnit name);
           endpointResolver = when (configFile != null) (names.endpointResolverUnit name);
+          portForwarding = when ns.portForwarding.enable (names.portForwardingUnit name);
         };
         hostLink = when hostLink.enable {
           inherit (hostLink)
@@ -85,6 +86,9 @@ let
           ++ direct "udp"
           ++ proxied "localhost" (lib.unique ns.publishToLocalhost.tcp)
           ++ proxied "lan" (lib.unique ns.publishToLan.tcp);
+        # The set of the namespace table that holds the forwarded port. Its
+        # content changes, so the doctor compares the table without it.
+        forwardedPortsSet = when ns.portForwarding.enable names.forwardedPortsSet;
         # The peers are then in the provider's file, not listed here.
         inherit configFile;
         # Each table with the ruleset file the module loads into it; the doctor
@@ -106,6 +110,10 @@ let
           inherit (peer) allowedIPs;
         }) (wg.peers or [ ]);
         services = lib.attrNames services;
+        # The units of containers; their main process is Podman's monitor.
+        containers = lib.mapAttrsToList (_: container: container.serviceName) (
+          members name config.virtualisation.oci-containers.containers
+        );
         # Every confined service must see this file as /etc/resolv.conf.
         resolvConf = sandbox.resolvConf name ns;
         sockets = lib.attrNames (members name config.systemd.sockets);
@@ -125,6 +133,10 @@ let
             port:
             "connectToHost.tcp ${toString port}: reaches the host's 127.0.0.1:${toString port}, outside the tunnel and egress policy"
           ) (lib.unique ns.connectToHost.tcp)
+          ++ map (
+            entry:
+            "connectToLan.tcp ${toString entry.localPort}: reaches ${entry.address} port ${toString entry.port}, outside the tunnel and egress policy"
+          ) (lib.unique ns.connectToLan.tcp)
           ++ lib.concatLists (
             lib.mapAttrsToList (
               service: unit:

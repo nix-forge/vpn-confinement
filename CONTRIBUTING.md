@@ -86,7 +86,9 @@ sources for their site copies.
   | `units.nix` | the `vpn` options of services and sockets, and their sandbox |
   | `namespace.nix` | the namespace, endpoint pinning and WireGuard units |
   | `config-file.nix` | the tunnel from a provider's file |
-  | `proxies.nix` | ports that sockets proxy to and from the host |
+  | `containers.nix` | Podman containers in a namespace |
+  | `port-forwarding.nix` | the port that a provider assigns |
+  | `proxies.nix` | ports that sockets proxy to and from the host and the LAN |
   | `run.nix`, `doctor.nix` | the two commands |
   | `assertions/` | errors and warnings that depend on several options |
 
@@ -114,7 +116,7 @@ A name that appears in more than one file, such as a unit, a path or an nftables
 table, belongs in `names.nix`. The Rust programs get names through the files
 that the module writes, and never compose their own. The exceptions are
 `/run/netns`, which belongs to iproute2, and the nftables sets that
-`nftables.nix` declares and `packages/config-file` fills.
+`nftables.nix` declares for `packages/config-file`.
 
 ## Test layout
 
@@ -125,8 +127,9 @@ that the module writes, and never compose their own. The exceptions are
   program, with the files that the module writes for them.
 - `packages/doctor/src/inspect/tests.rs`: doctor unit tests against a fake host
   (`.#checks.<system>.doctor`).
-- `packages/config-file/src/`: unit tests for reading provider files, next to the
-  code they test (`.#checks.<system>.config-file`). Hosts that build the packages
+- `packages/config-file/src/` and `packages/port-forwarding/src/`: unit tests for
+  reading provider files and NAT-PMP answers, next to the code they test
+  (`.#checks.<system>.config-file` and `port-forwarding`). Hosts that build the packages
   do not run these tests; only the checks do.
 - `packages/doctor/fuzz/`: feeds the doctor random tool output. CI runs it; try
   it with `nix run .#doctor-fuzz -- -max_total_time=60`.
@@ -136,8 +139,13 @@ that the module writes, and never compose their own. The exceptions are
   publishing, diagnostics and the files in `examples/`.
 - `tests/vm/config-file.nix`: a provider file from boot without name resolution
   to a mistake in it, with an endpoint that is a host name.
-- `tests/vm/ports.nix`: ports published to localhost and the LAN, and port
-  changes that keep the tunnel and open connections.
+- `tests/vm/ports.nix`: ports published to localhost and the LAN, a port of
+  another machine, and port changes that keep the tunnel and open connections.
+- `tests/vm/port-forwarding.nix`: a port from a NAT-PMP gateway, with its firewall
+  rule, its services, a change and its end.
+- `tests/vm/containers.nix`: a Podman container in a namespace.
+- `tests/vm/desktop.nix`: `vpn-confinement-run --desktop` with a headless Wayland
+  compositor.
 - `tests/vm/benchmark.nix`: an opt-in measurement, not a check
   (`nix build .#vpn-benchmark`).
 - `tests/vm/provider.nix` and `tests/vm/loopback-peer.nix`: the VPN servers of the

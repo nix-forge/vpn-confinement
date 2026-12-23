@@ -66,7 +66,8 @@ in
           client.wait_for_unit("app.service")
           client.wait_for_unit("multi-user.target")
           client.wait_until_succeeds("journalctl -u vpn-confinement-endpoint-resolver@vpn | grep -q 'cannot resolve vpn.provider.example'")
-          assert [p["code"] for p in doctor()["problems"]] == ["endpoint"], doctor()
+          report = doctor()
+          assert [p["code"] for p in report["problems"]] == ["endpoint"], report
           client.fail("${canary}")
 
       with subtest("the endpoint is pinned to what its name resolves to, and moves on from a dead address"):
@@ -96,7 +97,8 @@ in
           client.fail("systemctl restart wireguard-wg0.service")
           client.wait_until_succeeds("journalctl -u vpn-confinement-config-file@vpn | grep -q 'wireguard.configFile: line 13: Colour is not a known .Peer. setting'")
           client.fail("systemctl is-active app.service")
-          assert "vpn-confinement-config-file@vpn is failed" in doctor()["problems"][0]["message"], doctor()
+          report = doctor()
+          assert "vpn-confinement-config-file@vpn is failed" in report["problems"][0]["message"], report
           client.succeed("sed -i /Colour/d /etc/provider.conf; systemctl start wireguard-wg0.service app.service")
           client.wait_until_succeeds("${canary}", timeout=60)
     '';

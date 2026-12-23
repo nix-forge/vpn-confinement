@@ -77,6 +77,19 @@ services.vpnConfinement.namespaces.downloads.ingress.fromTunnel = {
 };
 ```
 
+If your provider assigns a changing port over NAT-PMP, as Proton VPN does, let the
+module request it, and pass it to Transmission as an argument. The value in
+`environment` applies until there is a port:
+
+```nix
+services.vpnConfinement.namespaces.downloads.portForwarding.enable = true;
+services.transmission.extraFlags = [ "--peerport" "\${PEER_PORT}" ];
+systemd.services.transmission = {
+  vpn.forwardedPortVariable = "PEER_PORT";
+  environment.PEER_PORT = "51413";
+};
+```
+
 See [Accept incoming connections](../guides/incoming-ports.md) for the details.
 
 ## Good to know

@@ -36,7 +36,7 @@ manifest), verdict (\"ok\" or \"problems\"), problems [{code, severity (\"critic
 or \"degraded\"), message, hint (one command line), note (prose or null)}],
 exceptions, namespaceExists, units {unit: ActiveState}, firewall,
 hostForwardGuard (the host-link table), endpointPinning (\"match\", \"differs\",
-\"missing\" or \"unknown\"; null if not checked), interfaces
+\"missing\" or \"unknown\"; null if not checked), forwardedPort, interfaces
 {name: {kind, mtu, up}}, ipv6Disabled, routesIPv4, routesIPv6, installedPeerCount,
 handshakeAgesSeconds, services
 {name: {state, mainPID, processAttached, resolvConfBound}}, sockets

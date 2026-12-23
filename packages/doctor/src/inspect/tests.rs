@@ -84,8 +84,10 @@ impl Fake {
         let config = serde_json::from_value(json!({
             "allowInsecureKeyMaterial": false,
             "configFile": null,
+            "containers": [],
             "dns": "strict",
             "exceptions": [],
+            "forwardedPortsSet": null,
             "helperSockets": [],
             "hostLink": {
                 "hostAddressIPv4": "169.254.1.1",
@@ -117,6 +119,7 @@ impl Fake {
                 "configFile": null,
                 "endpointPinning": null,
                 "endpointResolver": null,
+                "portForwarding": null,
                 "netns": "netns@test",
                 "wireguard": "wireguard-wg0",
             },
@@ -535,6 +538,82 @@ fn host_forward_guard_and_pinning_tables_are_compared() {
             ("pinning", Critical, "ip netns exec outer @nft@ -f /pin.nft"),
         ]
     );
+}
+
+#[test]
+fn the_forwarded_port_is_shown_and_does_not_count_as_tampering() {
+    let table = |set: &str, end: &str| {
+        let set =
+            format!("set forwarded_ports {{\n\t\ttype inet_service\n\t\tflags timeout\n{set}\t}}");
+        format!("table inet vpnc {{\n\t{set}\n\tchain output {{\n\t}}\n}}{end}")
+    };
+    let mut fake = Fake::new();
+    fake.config.forwarded_ports_set = Some("forwarded_ports".into());
+    fake.config.units.port_forwarding = Some("port@test".into());
+    let live = |fake: &mut Fake, elements: &str, end: &str| {
+        let listing = table(elements, end);
+        fake.replace("/ns.nft", &*table("", ""));
+        fake.replace("inet vpnc", &*listing);
+    };
+    live(&mut fake, "\t\telements = { 53186 timeout 1m }\n", "");
+    assert_eq!(fake.problems(), []);
+    fake.inspect(|report| {
+        assert_eq!(report.forwarded_port, Some(53186));
+        assert!(
+            report
+                .to_string()
+                .contains("forwarded by the provider: port 53186")
+        );
+        assert_eq!(report.units["port@test"], "active");
+    });
+    let codes = |fake: &Fake| -> Vec<_> { fake.problems().iter().map(|p| (p.0, p.1)).collect() };
+    live(&mut fake, "", "");
+    assert_eq!(codes(&fake), [("forwarding", Degraded)]);
+    live(
+        &mut fake,
+        "\t\telements = { 22 timeout 1m,\n\t\t\t     53186 timeout 1m }\n",
+        "",
+    );
+    assert_eq!(codes(&fake), [("forwarding", Critical)]);
+    live(
+        &mut fake,
+        "\t\telements = { 53186 timeout 1m }\n",
+        " accept",
+    );
+    assert_eq!(codes(&fake), [("firewall", Critical)]);
+
+    // An unreadable set is not reported as a missing port.
+    live(&mut fake, "", "");
+    fake.answer("list set inet", None);
+    fake.inspect(|report| {
+        let [problem] = &*report.problems else {
+            panic!("{report}");
+        };
+        assert!(problem.message.starts_with("cannot read"), "{report}");
+        assert!(problem.hint.ends_with("list set inet vpnc forwarded_ports"));
+    });
+}
+
+#[test]
+fn a_container_is_the_child_of_its_monitor() {
+    let mut fake = Fake::new();
+    fake.config.containers = vec!["podman-app".into()];
+    fake.answer("show podman-app.service", "ActiveState=active\nMainPID=7");
+    let tasks = fake.path("proc/7/task/7");
+    fs::create_dir_all(&tasks).unwrap();
+    fs::write(tasks.join("children"), "1 ").unwrap();
+    assert_eq!(fake.problems(), []);
+    fake.inspect(|report| {
+        assert_eq!(report.services["podman-app"].process_attached, Some(true));
+    });
+    // A child in another namespace.
+    fs::write(tasks.join("children"), "8 ").unwrap();
+    let codes: Vec<_> = fake.problems().iter().map(|p| (p.0, p.1)).collect();
+    assert_eq!(codes, [("service", Critical), ("dns", Critical)]);
+    // A monitor without a child: nothing was checked.
+    fs::write(tasks.join("children"), "").unwrap();
+    let codes: Vec<_> = fake.problems().iter().map(|p| (p.0, p.1)).collect();
+    assert_eq!(codes, [("service", Degraded)]);
 }
 
 #[test]

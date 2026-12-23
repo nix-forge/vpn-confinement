@@ -14,7 +14,7 @@ A confined service is not reachable from the host by default, not even on
 | A domain name, with TLS | `publishToLocalhost.tcp` and a [reverse proxy](#use-a-reverse-proxy) | `https://app.example.org` |
 
 The service can answer these connections, but cannot open its own to the host
-or the LAN. To allow that, see [Reach host services](./host-services.md).
+or the LAN. To allow that, see [Reach host and LAN services](./host-services.md).
 
 ## On the host
 
@@ -56,6 +56,30 @@ services.vpnConfinement.namespaces.vpn.publishToLan.allowedCidrs = [ "192.168.1.
 > local clients: turn that option off, or everyone on the LAN gets in.
 
 The connection is not encrypted. For TLS, use a reverse proxy.
+
+### Announce it on the network
+
+Other machines can find the page by name if the host announces it over mDNS:
+
+```nix
+services.vpnConfinement.namespaces.vpn.publishToLan.tcp = [
+  { port = 8080; mdns.name = "qBittorrent on %h"; }
+];
+
+services.avahi = {
+  enable = true;
+  settings.publish = {
+    disable-publishing = false;
+    publish-addresses = true;
+  };
+};
+```
+
+The announcement comes from the host's Avahi and names the host's own port. Avahi
+announces on all networks of the host, unless you list some in
+`services.avahi.settings.server.allow-interfaces`. The service itself still cannot
+send or see mDNS. For something other than a web page, set `mdns.type`, for
+example to `"_ipp._tcp"`.
 
 ## Use a reverse proxy
 

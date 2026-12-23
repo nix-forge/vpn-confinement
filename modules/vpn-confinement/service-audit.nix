@@ -110,6 +110,17 @@ let
     lib.splitString " " "BPF DAC_OVERRIDE DAC_READ_SEARCH NET_ADMIN NET_RAW PERFMON SETGID SETUID SYS_ADMIN SYS_MODULE SYS_PTRACE SYS_RAWIO"
   );
 
+  # Those that Podman does not grant by default; nixpkgs names them without CAP_.
+  dangerousForContainer =
+    capability:
+    let
+      name = "CAP_${lib.removePrefix "CAP_" (lib.toUpper capability)}";
+    in
+    name == "CAP_ALL"
+    || lib.elem name (
+      lib.subtractLists [ "CAP_DAC_OVERRIDE" "CAP_SETGID" "CAP_SETUID" ] dangerousCapabilities
+    );
+
   # The name systemd gives DynamicUser without User: the unit name before
   # any @, so template instances share it.
   unitUser = name: builtins.head (lib.splitString "@" (lib.removeSuffix ".service" name));
@@ -228,6 +239,7 @@ in
     accountName
     numericUid
     commandFields
+    dangerousForContainer
     ;
 
   inherit privilegedCommandPhases;
@@ -379,6 +391,19 @@ in
 
   # Whether path overlaps host IPC under /run, in either direction.
   hostIPCOverlap = path: builtins.any (ipc: within ipc path || within path ipc) hostIPC;
+
+  # Whether a mount of path shows host IPC, under /run or at one of the masks
+  # of sandbox.nix. A path that the check cannot read counts.
+  reachesHostIPC =
+    masks: written:
+    let
+      path = canonical written;
+    in
+    unclear path
+    || within "/proc" path
+    || builtins.any (mask: within mask path || within path mask) (
+      hostIPC ++ map (lib.removePrefix "-") masks
+    );
 
   # The host paths that a service binds.
   bindSources = serviceConfig: map (bind: bind.source) (binds serviceConfig);

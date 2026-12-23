@@ -49,6 +49,10 @@ in
 
       # The WireGuard peer on this VM already listens on 8080.
       services.qbittorrent.webuiPort = 8085;
+      services.transmission.extraFlags = [
+        "--peerport"
+        "\${PEER_PORT}"
+      ];
 
       users.users.alice = {
         isNormalUser = true;
@@ -113,6 +117,8 @@ in
         };
         # The examples rely on the default namespace; this VM has four.
         transmission.vpn.namespace = "downloads";
+        # As the recipe passes a forwarded port, here with its first value.
+        transmission.environment.PEER_PORT = "51414";
         qbittorrent.vpn.namespace = "torrents";
         # Provider files and RPC credentials for the examples.
         example-secrets = {
@@ -274,6 +280,11 @@ in
           # Exit status, arguments and standard input arrive unchanged.
           assert machine.execute(f"{run} sh -c 'exit 7'")[0] == 7
           assert machine.succeed(f"printf in | {run} sh -c 'cat; printf \"%s|\" \"$@\"' - 'a b' '$HOME' '%n'") == "ina b|$HOME|%n|"
+          machine.succeed(f"script -qec '{run} test -t 1' /dev/null")
+          # The command ends with the caller.
+          for signal in ["HUP", "INT", "TERM"]:
+              assert machine.execute(f"timeout -k 30 -s {signal} 3 {run} sleep 4321")[0] == 124
+              machine.fail("pgrep -fx '[^ ]*sleep 4321'")
           status, output = machine.execute("vpn-confinement-run other true 2>&1")
           assert status == 2 and "choose one of: apps, downloads, rooty, torrents" in output, output
           # Starts a stopped tunnel, and waits for its routes.
@@ -307,6 +318,7 @@ in
               f"curl -sf -u test-user:test-password -H 'X-Transmission-Session-Id: {session}'"
               f" -d '{{\"method\":\"session-get\"}}' {rpc} | jq -e '.result == \"success\"'"
           )
+          machine.wait_until_succeeds("ip netns exec downloads ss -ltnp | grep ':51414 ' | grep -q transmission", timeout=30)
           example = doctor("downloads")
           assert example["services"]["transmission"]["processAttached"], example
           # The daemon runs under its own RootDirectory; its /run is still private.

@@ -18,6 +18,11 @@ let
 in
 {
   ip = string "ipAddress" "literal IPv4 or IPv6 address" addresses.isIp;
+  ipv4 = string "ipv4Address" "literal IPv4 address" addresses.isIpv4;
+  lanAddress =
+    string "lanAddress"
+      "literal private address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7)"
+      addresses.isPrivate;
   cidr = string "cidr" "literal IPv4 or IPv6 address or CIDR" addresses.isCidr;
   domain = string "domain" "DNS domain name" addresses.isDomain;
   endpoint =
@@ -55,6 +60,9 @@ in
     && !builtins.elem "." (lib.splitString "/" value)
     && !builtins.elem ".." (lib.splitString "/" value)
   );
+  environmentVariable =
+    pattern "environmentVariable" "environment variable name"
+      "[A-Za-z_][A-Za-z0-9_]*";
   addressFamily = pattern "addressFamily" "address family name such as AF_NETLINK" "AF_[A-Z0-9]+";
   fwMark = lib.types.ints.between 1 4294967295;
 }

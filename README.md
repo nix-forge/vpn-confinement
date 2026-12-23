@@ -38,6 +38,8 @@
 - **The common leaks are closed.** DNS goes to your provider's resolver through
   the tunnel, IPv6 is off, and host daemons cannot make connections for the
   service.
+- **Made for real setups.** Web UIs on `localhost` or the LAN, forwarded ports
+  that the provider changes, Podman containers and desktop apps are built in.
 - **Mistakes fail the build.** Root services, exposed keys and unsafe endpoints
   are rejected before you switch.
 - **Problems come with a fix.** `vpn-confinement-doctor` finds the cause and
@@ -108,9 +110,10 @@ declare the tunnel in Nix instead, so that mistakes in it fail the build.
 | --- | --- |
 | Run a torrent client | [qBittorrent](https://nix-forge.github.io/vpn-confinement/docs/recipes/qbittorrent/) or [Transmission](https://nix-forge.github.io/vpn-confinement/docs/recipes/transmission/) |
 | Open a service's web UI, from the host or the LAN | [Open a web UI](https://nix-forge.github.io/vpn-confinement/docs/guides/web-ui/) |
-| Connect Prowlarr to Sonarr, or an app to a database | [Reach host services](https://nix-forge.github.io/vpn-confinement/docs/guides/host-services/) |
-| Run one command through the VPN | [Run a command](https://nix-forge.github.io/vpn-confinement/docs/guides/run-a-command/) |
-| Use a forwarded port | [Accept incoming connections](https://nix-forge.github.io/vpn-confinement/docs/guides/incoming-ports/) |
+| Connect Prowlarr to Sonarr, or an app to a database | [Reach host and LAN services](https://nix-forge.github.io/vpn-confinement/docs/guides/host-services/) |
+| Run a command or a browser through the VPN | [Run a command](https://nix-forge.github.io/vpn-confinement/docs/guides/run-a-command/) |
+| Confine a Podman container | [Confine a container](https://nix-forge.github.io/vpn-confinement/docs/guides/containers/) |
+| Use a forwarded port, also a changing one from Proton VPN | [Accept incoming connections](https://nix-forge.github.io/vpn-confinement/docs/guides/incoming-ports/) |
 | Use sops-nix or agenix | [Manage keys](https://nix-forge.github.io/vpn-confinement/docs/guides/secrets/) |
 | Fix a problem | [Troubleshooting](https://nix-forge.github.io/vpn-confinement/docs/help/troubleshooting/) |
 
@@ -118,11 +121,10 @@ The recipes in [`examples/`](examples) are covered by the VM tests.
 
 ## Is it the right tool?
 
-It confines **systemd services** and **single commands** on **NixOS** with
-**WireGuard**. For desktop apps, containers, OpenVPN or a whole machine, the
+It confines **systemd services**, **Podman containers** and **single programs** on
+**NixOS** with **WireGuard**. For Docker, OpenVPN or a whole machine, the
 [comparison](https://nix-forge.github.io/vpn-confinement/docs/concepts/comparison/)
-points to better options, including the similarly named but unrelated
-[Maroka-chan/VPN-Confinement](https://github.com/Maroka-chan/VPN-Confinement).
+points to better options.
 
 It prevents traffic from bypassing the VPN. It does not make you anonymous: your
 VPN provider still sees your traffic, and your ISP still sees that you use a VPN.

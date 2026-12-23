@@ -46,6 +46,34 @@ const situations = [
   ],
 ] as const;
 
+const uses = [
+  [
+    "Forwarded ports",
+    "Proton VPN and others change the port. The service gets the new one by itself.",
+    "/docs/guides/incoming-ports",
+  ],
+  [
+    "Web UIs",
+    "Open them on localhost or on your LAN, and never on the VPN side.",
+    "/docs/guides/web-ui",
+  ],
+  [
+    "Podman containers",
+    "One option puts a container behind the same tunnel.",
+    "/docs/guides/containers",
+  ],
+  [
+    "Browsers and commands",
+    "Run a single program through the VPN, apart from your other files.",
+    "/docs/guides/run-a-command",
+  ],
+  [
+    "Host and LAN services",
+    "Let an app use one port of a database or media manager, and nothing else there.",
+    "/docs/guides/host-services",
+  ],
+] as const;
+
 function Section(props: {
   title: string;
   intro: ReactNode;
@@ -135,6 +163,32 @@ export default function HomePage() {
               className="grid gap-1 py-4 first:pt-0 sm:grid-cols-2 sm:gap-8"
             >
               <dt className="font-semibold">{situation}</dt>
+              <dd className="text-fd-muted-foreground">{result}</dd>
+            </div>
+          ))}
+        </dl>
+      </Section>
+
+      <Section
+        title="Made for real setups"
+        intro={
+          <p>
+            Confined does not mean cut off. You open what a service needs, one
+            port at a time.
+          </p>
+        }
+      >
+        <dl className="divide-y">
+          {uses.map(([use, result, href]) => (
+            <div
+              key={use}
+              className="grid gap-1 py-4 first:pt-0 sm:grid-cols-2 sm:gap-8"
+            >
+              <dt className="font-semibold">
+                <Link className="link" href={href}>
+                  {use}
+                </Link>
+              </dt>
               <dd className="text-fd-muted-foreground">{result}</dd>
             </div>
           ))}

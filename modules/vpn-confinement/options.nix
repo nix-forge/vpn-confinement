@@ -38,7 +38,7 @@ let
 
   # TCP ports that sockets on the host proxy into the namespace.
   proxiedPortsOption =
-    description:
+    extraOptions: description:
     mkOption {
       type = types.listOf (
         types.coercedTo types.port (port: { inherit port; }) (
@@ -55,7 +55,8 @@ let
                   defaultText = literalExpression "port";
                   description = "Port that clients connect to on the host.";
                 };
-              };
+              }
+              // extraOptions;
             }
           )
         )
@@ -64,6 +65,23 @@ let
       example = literalExpression "[ 8080 { port = 80; hostPort = 8081; } ]";
       inherit description;
     };
+
+  mdnsOption = option (types.nullOr (
+    types.submodule {
+      options = {
+        name = mkOption {
+          type = types.strMatching "[^[:cntrl:]]{1,63}";
+          example = "Transmission on %h";
+          description = "Name that other machines show. %h stands for the host name.";
+        };
+        type = mkOption {
+          type = types.strMatching "_[A-Za-z0-9-]{1,15}[.]_tcp";
+          default = "_http._tcp";
+          description = "Service type. The default is a web page.";
+        };
+      };
+    }
+  )) null "Announce this port on the local network over mDNS, with the host's Avahi.";
 
   peerOptions = {
     publicKey = mkOption {
@@ -256,7 +274,7 @@ let
           '';
         };
 
-        publishToLocalhost.tcp = proxiedPortsOption ''
+        publishToLocalhost.tcp = proxiedPortsOption { } ''
           TCP ports that programs on the host reach at localhost, such as a web
           UI at http://localhost:8080. A proxy connects to the service at the
           namespace's 127.0.0.1, so the service must listen there or on 0.0.0.0,
@@ -264,7 +282,7 @@ let
         '';
 
         publishToLan = {
-          tcp = proxiedPortsOption ''
+          tcp = proxiedPortsOption { mdns = mdnsOption; } ''
             TCP ports that the local network, and the host itself, reach at the
             host's address. Opens them in networking.firewall; only addresses in
             allowedCidrs can connect. A proxy connects to the service at the
@@ -299,6 +317,52 @@ let
           same port on the host's 127.0.0.1, so the host service sees a local
           client: one that trusts localhost grants it full access.
         '';
+
+        connectToLan.tcp = mkOption {
+          type = types.listOf (
+            types.submodule (
+              { config, ... }: {
+                options = {
+                  address = mkOption {
+                    type = vpnTypes.lanAddress;
+                    description = "Address of the machine on the local network.";
+                  };
+                  port = mkOption {
+                    type = types.port;
+                    description = "TCP port on that machine.";
+                  };
+                  localPort = mkOption {
+                    type = types.port;
+                    default = config.port;
+                    defaultText = literalExpression "port";
+                    description = "Port at 127.0.0.1 in the namespace that leads there.";
+                  };
+                };
+              }
+            )
+          );
+          default = [ ];
+          example = literalExpression ''[ { address = "192.168.1.20"; port = 5432; } ]'';
+          description = ''
+            Single TCP ports of other machines on the local network that
+            confined services reach at 127.0.0.1:<localPort> in the namespace.
+            systemd-socket-proxyd forwards each connection from the host, outside
+            the tunnel. Only private addresses are possible.
+          '';
+        };
+
+        portForwarding = {
+          enable = bool false ''
+            Ask the VPN provider for a port over NAT-PMP, as Proton VPN offers it,
+            and keep it open on the tunnel side for TCP and UDP. The provider
+            chooses the port: give it to the service with
+            vpn.forwardedPortVariable. It closes within two minutes when
+            the provider stops renewing it. For a fixed port, use ingress.fromTunnel.
+          '';
+          gateway =
+            option vpnTypes.ipv4 "10.2.0.1"
+              "Address inside the tunnel that answers NAT-PMP. The default is that of Proton VPN.";
+        };
 
         egress = {
           mode =
