@@ -1,4 +1,4 @@
-# vpn-confinement-run --desktop: a Wayland program of a logged-in user, with that
+# wyrmhole-run --desktop: a Wayland program of a logged-in user, with that
 # user's display and nothing else of the session. The compositor is headless.
 { lib, ... }:
 let
@@ -6,7 +6,7 @@ let
   inherit (common) tunnel;
 in
 {
-  name = "vpn-confinement-desktop";
+  name = "wyrmhole-desktop";
 
   nodes.machine = { pkgs, ... }: {
     imports = [
@@ -30,7 +30,7 @@ in
         users = [ "alice" ];
         commands = [
           {
-            command = "/run/current-system/sw/bin/vpn-confinement-run --desktop vpn *";
+            command = "/run/current-system/sw/bin/wyrmhole-run --desktop vpn *";
             options = [ "NOPASSWD" ];
           }
         ];
@@ -40,7 +40,7 @@ in
       wantedBy = [ "default.target" ];
       serviceConfig.ExecStart = "${lib.getExe pkgs.weston} --backend=headless --socket=wayland-1 --idle-time=0";
     };
-    services.vpnConfinement.namespaces = {
+    services.wyrmhole.namespaces = {
       vpn = {
         wireguard.interface = "wg-vpn";
         dns.servers = [ tunnel.server4 ];
@@ -82,7 +82,7 @@ in
         """Runs a command as alice does, from a login shell."""
         return f"su - alice -c {shlex.quote(command)}"
 
-    run = "sudo -n vpn-confinement-run --desktop vpn"
+    run = "sudo -n wyrmhole-run --desktop vpn"
 
     with subtest("a program reaches the display and the tunnel, as its user"):
         # wayland-info is installed for alice only.
@@ -110,7 +110,7 @@ in
         # Root would follow it into a directory that alice cannot enter.
         machine.succeed("install -d -m 700 /root/private && echo secret > /root/private/file && systemd-run --unit other socat UNIX-LISTEN:/root/private/socket,fork,mode=666 /dev/null")
         machine.wait_until_succeeds("test -S /root/private/socket")
-        sound = "/run/vpn-confinement-desktop/pipewire"
+        sound = "/run/wyrmhole-desktop/pipewire"
         for target in ["/root/private", "/root/private/file", "/root/private/socket"]:
             machine.succeed(alice(f"ln -sfn {target} /run/user/1000/pipewire-0"))
             machine.fail(alice(f"{run} test -e {sound}"))
@@ -118,14 +118,14 @@ in
         machine.succeed(alice(f"{run} test -S {sound}"))
         machine.succeed(alice("rm /run/user/1000/pipewire-0"))
         # Nothing stays behind.
-        machine.fail("ls -d /run/vpn-confinement-desktop-* || grep vpn-confinement-desktop /proc/mounts")
+        machine.fail("ls -d /run/wyrmhole-desktop-* || grep wyrmhole-desktop /proc/mounts")
 
     with subtest("it has a home of its own, which stays"):
         machine.succeed(alice(f"{run} sh -c 'echo kept > $HOME/file; test -w $XDG_RUNTIME_DIR'"))
         assert machine.succeed(alice(f"{run} sh -c 'cat $HOME/file'")).strip() == "kept"
         # The user finds downloads there.
-        machine.succeed(alice("cat /var/lib/vpn-confinement-desktop/vpn/alice/file"))
-        machine.succeed("test $(stat -c %a:%U /var/lib/vpn-confinement-desktop/vpn/alice) = 700:alice")
+        machine.succeed(alice("cat /var/lib/wyrmhole-desktop/vpn/alice/file"))
+        machine.succeed("test $(stat -c %a:%U /var/lib/wyrmhole-desktop/vpn/alice) = 700:alice")
 
     with subtest("browsers can sandbox their processes, without a way out"):
         machine.succeed(alice(f"{run} unshare --user --map-root-user --net --mount true"))
@@ -133,12 +133,12 @@ in
         machine.fail(alice(f"{run} unshare --user --map-root-user --mount umount /home"))
 
     with subtest("it refuses what it cannot confine"):
-        status, output = machine.execute("vpn-confinement-run --desktop vpn true 2>&1")
+        status, output = machine.execute("wyrmhole-run --desktop vpn true 2>&1")
         assert status == 1 and "call it with sudo from your own session" in output, output
-        status, output = machine.execute("SUDO_UID=1000 vpn-confinement-run --desktop assured true 2>&1")
+        status, output = machine.execute("SUDO_UID=1000 wyrmhole-run --desktop assured true 2>&1")
         assert status == 2 and "highAssurance" in output, output
         machine.succeed("systemctl --user -M alice@ stop compositor && rm -f /run/user/1000/wayland-*")
-        status, output = machine.execute("SUDO_UID=1000 vpn-confinement-run --desktop vpn true 2>&1")
+        status, output = machine.execute("SUDO_UID=1000 wyrmhole-run --desktop vpn true 2>&1")
         assert status == 1 and "no Wayland session of alice" in output, output
   '';
 }

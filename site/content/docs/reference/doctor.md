@@ -1,14 +1,14 @@
 ---
-title: vpn-confinement-doctor
+title: wyrmhole-doctor
 description: Check a running deployment without exposing keys or sending traffic.
 ---
 
-Enabling the module installs `vpn-confinement-doctor`:
+Enabling the module installs `wyrmhole-doctor`:
 
 ```bash
-sudo vpn-confinement-doctor          # every namespace
-sudo vpn-confinement-doctor vpn      # one namespace
-sudo vpn-confinement-doctor vpn --json
+sudo wyrmhole-doctor          # every namespace
+sudo wyrmhole-doctor vpn      # one namespace
+sudo wyrmhole-doctor vpn --json
 ```
 
 It prints one verdict per namespace, then each problem with a `fix:` line that

@@ -33,7 +33,7 @@ let
   checkNamespace =
     name: ns:
     let
-      p = "services.vpnConfinement.namespaces.${name}";
+      p = "services.wyrmhole.namespaces.${name}";
       wg = ns.wireguard.interface;
       w = "networking.wireguard.interfaces.${wg}";
       wgConfig = wireguardInterfaces.${wg} or { };
@@ -201,9 +201,9 @@ let
           ) "${p} rejects Nix-store WireGuard key files. Use string paths to secrets outside the store.")
           (check (
             (wgConfig.interfaceNamespace or null) == name
-          ) "services.vpnConfinement owns ${w}.interfaceNamespace; set it to ${name} (or leave unset).")
+          ) "services.wyrmhole owns ${w}.interfaceNamespace; set it to ${name} (or leave unset).")
           (check ((wgConfig.socketNamespace or null) == ns.wireguard.socketNamespace)
-            "services.vpnConfinement owns ${w}.socketNamespace; set ${p}.wireguard.socketNamespace instead (or leave it unset)."
+            "services.wyrmhole owns ${w}.socketNamespace; set ${p}.wireguard.socketNamespace instead (or leave it unset)."
           )
           (check (ipv6Addresses == [ ] || ns.ipv6.mode == "tunnel")
             "${p}.ipv6.mode = \"disable\" rejects the IPv6 tunnel addresses ${concatStringsSep ", " ipv6Addresses} in ${w}.ips (wireguard.addresses). Remove them, or set ipv6.mode = \"tunnel\"."
@@ -246,13 +246,13 @@ let
       warnings =
         # The allow* opt-ins acknowledge their risk and add no warning.
         optional (!highAssurance && !(wgConfig.allowedIPsAsRoutes or true))
-          "${p} uses ${w}.allowedIPsAsRoutes = false. vpn-confinement expects WireGuard allowedIPs routes to exist inside the namespace; disabling them is advanced and can break reachability or fail-closed assumptions."
+          "${p} uses ${w}.allowedIPsAsRoutes = false. wyrmhole expects WireGuard allowedIPs routes to exist inside the namespace; disabling them is advanced and can break reachability or fail-closed assumptions."
         ++
           optional
             (
               ns.wireguard.endpointPinning.enable && socketNamespace != null && !(namespaces ? ${socketNamespace})
             )
-            "${p}.wireguard.endpointPinning.enable targets socket namespace ${socketNamespace}, which is not managed by services.vpnConfinement. Ensure that namespace exists before ${names.wireguardUnit ns}.service starts."
+            "${p}.wireguard.endpointPinning.enable targets socket namespace ${socketNamespace}, which is not managed by services.wyrmhole. Ensure that namespace exists before ${names.wireguardUnit ns}.service starts."
         ++
           optional
             (

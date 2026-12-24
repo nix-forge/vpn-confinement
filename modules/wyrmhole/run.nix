@@ -1,4 +1,4 @@
-# vpn-confinement-run: one command in a namespace, with the network, resolver
+# wyrmhole-run: one command in a namespace, with the network, resolver
 # and host IPC sandbox that confined services get. With --desktop, a graphical
 # program of the user who calls it.
 {
@@ -8,7 +8,7 @@
   ...
 }:
 let
-  cfg = config.services.vpnConfinement;
+  cfg = config.services.wyrmhole;
   names = import ./names.nix { inherit lib; };
   sandbox = import ./sandbox.nix {
     inherit lib pkgs;
@@ -114,10 +114,10 @@ let
       }
     );
 
-  script = pkgs.writeShellScriptBin "vpn-confinement-run" ''
+  script = pkgs.writeShellScriptBin "wyrmhole-run" ''
     set -eu
     fail() {
-      echo "vpn-confinement-run: $2" >&2
+      echo "wyrmhole-run: $2" >&2
       exit "$1"
     }
     known=${lib.escapeShellArg (lib.concatStringsSep ", " (lib.attrNames namespaces))}
@@ -127,7 +127,7 @@ let
       shift
     fi
     [ "$#" -ge 2 ] || {
-      echo "usage: vpn-confinement-run [--desktop] NAMESPACE COMMAND [ARGUMENT]..." >&2
+      echo "usage: wyrmhole-run [--desktop] NAMESPACE COMMAND [ARGUMENT]..." >&2
       echo "namespaces: $known" >&2
       exit 2
     }
@@ -171,8 +171,8 @@ let
       # a place that only root can enter. So root binds each socket here first,
       # and checks what it got.
       session=/run/user/$uid
-      sockets=/run/vpn-confinement-desktop
-      staging=$(${mktemp} -d /run/vpn-confinement-desktop-XXXXXX)
+      sockets=/run/wyrmhole-desktop
+      staging=$(${mktemp} -d /run/wyrmhole-desktop-XXXXXX)
       clean() {
         for socket in "$staging"/*; do
           ${umount} "$socket" || true
@@ -201,8 +201,8 @@ let
       [ -n "$display" ] || fail 1 "no Wayland session of $user found (X11 is not supported: its programs can control each other)"
       share pipewire "$session/pipewire-0" || true
       share pulse "$session/pulse/native" || true
-      runtime=vpn-confinement-desktop-$uid-$$
-      home=vpn-confinement-desktop/$namespace/$user
+      runtime=wyrmhole-desktop-$uid-$$
+      home=wyrmhole-desktop/$namespace/$user
       properties+=(
         "--property=User=$user"
         "--property=RuntimeDirectory=$runtime" --property=RuntimeDirectoryMode=0700
@@ -225,7 +225,7 @@ let
 
     terminal=--pipe
     if [ -t 0 ] && [ -t 1 ]; then terminal=--pty; fi
-    unit=vpn-confinement-run-$$-$EPOCHSECONDS.service
+    unit=wyrmhole-run-$$-$EPOCHSECONDS.service
     # The program is a child of systemd, which would keep it running.
     stop() {
       trap "" HUP INT TERM

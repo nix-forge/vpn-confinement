@@ -5,7 +5,7 @@ import { createMDX } from "fumadocs-mdx/next";
 const config = {
   output: "export",
   // GitHub Pages serves the project under this path. src/lib/shared.ts repeats it.
-  basePath: "/vpn-confinement",
+  basePath: "/wyrmhole",
   // Keeps the /page/ URLs of the previous site.
   trailingSlash: true,
   reactStrictMode: true,

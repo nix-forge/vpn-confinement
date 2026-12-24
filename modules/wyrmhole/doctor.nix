@@ -5,7 +5,7 @@
   ...
 }:
 let
-  cfg = config.services.vpnConfinement;
+  cfg = config.services.wyrmhole;
   names = import ./names.nix { inherit lib; };
   rulesets = import ./nftables.nix { inherit lib pkgs; };
   sandbox = import ./sandbox.nix {
@@ -16,7 +16,7 @@ let
   namespaces = lib.filterAttrs (_: ns: ns.enable) cfg.namespaces;
   members =
     name: units: lib.filterAttrs (_: unit: unit.vpn.enable && unit.vpn.namespace == name) units;
-  manifest = pkgs.writers.writeJSON "vpn-confinement-diagnostics.json" {
+  manifest = pkgs.writers.writeJSON "wyrmhole-diagnostics.json" {
     tools = {
       cat = lib.getExe' pkgs.coreutils "cat";
       ip = lib.getExe' pkgs.iproute2 "ip";

@@ -19,7 +19,7 @@ let
     optional
     optionals
     ;
-  cfg = config.services.vpnConfinement;
+  cfg = config.services.wyrmhole;
   names = import ../names.nix { inherit lib; };
   audit = import ../service-audit.nix { inherit lib; };
   services = config.systemd.services;
@@ -34,7 +34,7 @@ let
     in
     [
       (check (name != null)
-        "${s}.vpn.enable requires vpn.namespace, or services.vpnConfinement.defaultNamespace (set automatically when exactly one namespace is enabled)."
+        "${s}.vpn.enable requires vpn.namespace, or services.wyrmhole.defaultNamespace (set automatically when exactly one namespace is enabled)."
       )
       (check (
         name == null || cfg.namespaces ? ${name}
@@ -43,22 +43,19 @@ let
         name == null || !(cfg.namespaces ? ${name}) || cfg.namespaces.${name}.enable
       ) "${s}.vpn.namespace references disabled namespace ${shown}.")
       (check (name == null || (unit.${settings}.NetworkNamespacePath or null) == names.netnsPath name)
-        "vpn-confinement owns ${s}.${settings}.NetworkNamespacePath; leave it unset or set it to ${names.netnsPath shown}."
+        "wyrmhole owns ${s}.${settings}.NetworkNamespacePath; leave it unset or set it to ${names.netnsPath shown}."
       )
-      (check
-        (lib.elem (unit.unitConfig.JoinsNamespaceOf or null) [
-          null
-          ""
-          [ ]
-        ])
-        "${s}.unitConfig.JoinsNamespaceOf conflicts with vpn-confinement namespace attachment; leave it unset."
-      )
+      (check (lib.elem (unit.unitConfig.JoinsNamespaceOf or null) [
+        null
+        ""
+        [ ]
+      ]) "${s}.unitConfig.JoinsNamespaceOf conflicts with wyrmhole namespace attachment; leave it unset.")
     ]
     # Every profile, no exception: the private /run is what keeps host
     # sockets such as nscd out of reach.
     ++ map (
       overlay:
-      check false "${s}.${settings}.${overlay.key} mounts ${overlay.entry} over the private /run that vpn-confinement gives confined services; systemd would then drop it and expose host sockets such as nscd. Bind only the paths it needs: vpn.hostRuntimePaths for host sockets, RuntimeDirectory for its own files."
+      check false "${s}.${settings}.${overlay.key} mounts ${overlay.entry} over the private /run that wyrmhole gives confined services; systemd would then drop it and expose host sockets such as nscd. Bind only the paths it needs: vpn.hostRuntimePaths for host sockets, RuntimeDirectory for its own files."
     ) (audit.runOverlays (unit.${settings} or { }));
 
   checkService =
@@ -197,7 +194,7 @@ let
               }
               {
                 when = missing != [ ];
-                message = "${s} drops vpn-confinement sandbox entries from its final serviceConfig: ${concatStringsSep ", " missing}. Add to these lists instead of replacing them with mkForce.";
+                message = "${s} drops wyrmhole sandbox entries from its final serviceConfig: ${concatStringsSep ", " missing}. Add to these lists instead of replacing them with mkForce.";
               }
               {
                 when = !root && numericUid != null;
@@ -260,9 +257,9 @@ let
       assertions =
         attachmentChecks s "serviceConfig" service
         ++ [
-          (check (!audit.boolean (serviceConfig.PrivateNetwork or false))
-            "${s}.serviceConfig.PrivateNetwork conflicts with vpn-confinement namespace management; leave it unset."
-          )
+          (check (
+            !audit.boolean (serviceConfig.PrivateNetwork or false)
+          ) "${s}.serviceConfig.PrivateNetwork conflicts with wyrmhole namespace management; leave it unset.")
           (check
             (
               allowed "allowRoot"
@@ -280,7 +277,7 @@ let
             }."
           )
           (check (service.vpn.forwardedPortVariable == null || (ns != null && ns.portForwarding.enable))
-            "${s}.vpn.forwardedPortVariable needs services.vpnConfinement.namespaces.${toString name}.portForwarding.enable = true."
+            "${s}.vpn.forwardedPortVariable needs services.wyrmhole.namespaces.${toString name}.portForwarding.enable = true."
           )
           (check (service.vpn.forwardedPortVariable == null || !service.vpn.restrictBind)
             "${s}.vpn.restrictBind cannot allow the port of vpn.forwardedPortVariable, which is known only at run time. Set only one of them."
@@ -324,7 +321,7 @@ let
         ++
           optional
             (!service.vpn.allowPrivilegedCommands && lib.toList (serviceConfig.ExecStart or [ ]) == [ ])
-            "${s} has no ExecStart in Nix; its command comes from a packaged unit (systemd.packages), which vpn-confinement cannot check. Review that unit's Exec and socket settings, or set vpn.allowPrivilegedCommands = true to acknowledge the risk."
+            "${s} has no ExecStart in Nix; its command comes from a packaged unit (systemd.packages), which wyrmhole cannot check. Review that unit's Exec and socket settings, or set vpn.allowPrivilegedCommands = true to acknowledge the risk."
         ++
           optional
             (
@@ -376,13 +373,13 @@ let
     mapAttrsToList
       (
         unitName: _:
-        "systemd.${kind}.${unitName} joins a vpn-confinement namespace through NetworkNamespacePath without vpn.enable, so it gets none of the module's dependencies, hardening or checks. Set systemd.${kind}.${unitName}.vpn.enable = true and vpn.namespace instead."
+        "systemd.${kind}.${unitName} joins a Wyrmhole namespace through NetworkNamespacePath without vpn.enable, so it gets none of the module's dependencies, hardening or checks. Set systemd.${kind}.${unitName}.vpn.enable = true and vpn.namespace instead."
       )
       (
         filterAttrs (
           unitName: unit:
           !unit.vpn.enable
-          && !lib.hasPrefix "vpn-confinement-" unitName
+          && !lib.hasPrefix "wyrmhole-" unitName
           && any (value: lib.elem value managedPaths) (
             lib.toList (unit.${settings}.NetworkNamespacePath or null)
           )

@@ -15,7 +15,7 @@ use crate::manifest::{PublishedPort, Tools};
 use crate::report::to_json;
 
 const PEER: &str = "peer-public-key=";
-const TABLE: &str = "table inet vpnc {\n\tchain output {\n\t\ttype filter hook output priority filter; policy drop;\n\t}\n}";
+const TABLE: &str = "table inet wyrmhole {\n\tchain output {\n\t\ttype filter hook output priority filter; policy drop;\n\t}\n}";
 const GUARD: &str =
     "table inet host-link-test {\n\tchain forward {\n\t\tiifname \"vh-test\" drop\n\t}\n}";
 const PIN: &str = "table inet pinning-test {\n\tchain output {\n\t}\n}";
@@ -113,7 +113,7 @@ impl Fake {
             "tables": {
                 "endpointPinning": null,
                 "hostLink": { "name": "host-link-test", "file": "/host.nft" },
-                "namespace": { "name": "vpnc", "file": "/ns.nft" },
+                "namespace": { "name": "wyrmhole", "file": "/ns.nft" },
             },
             "units": {
                 "configFile": null,
@@ -139,7 +139,7 @@ impl Fake {
             ("/pin.nft", PIN.into()),
             ("inet host-link-test", GUARD.into()),
             ("inet pinning-test", PIN.into()),
-            ("inet vpnc", TABLE.into()),
+            ("inet wyrmhole", TABLE.into()),
             ("@systemctl@ show", "ActiveState=active".into()),
             ("-6 -j route", "[]".to_owned()),
             (
@@ -338,7 +338,7 @@ fn flushed_or_changed_firewall_is_critical_with_a_table_reload() {
         (None, "missing: traffic is not filtered"),
         (Some(&*accept), "differs"),
     ] {
-        fake.replace("inet vpnc", live);
+        fake.replace("inet wyrmhole", live);
         let (code, severity, message, hint) = fake.problem();
         assert_eq!((code, severity), ("firewall", Critical));
         assert!(message.contains(word), "{message}");
@@ -545,7 +545,7 @@ fn the_forwarded_port_is_shown_and_does_not_count_as_tampering() {
     let table = |set: &str, end: &str| {
         let set =
             format!("set forwarded_ports {{\n\t\ttype inet_service\n\t\tflags timeout\n{set}\t}}");
-        format!("table inet vpnc {{\n\t{set}\n\tchain output {{\n\t}}\n}}{end}")
+        format!("table inet wyrmhole {{\n\t{set}\n\tchain output {{\n\t}}\n}}{end}")
     };
     let mut fake = Fake::new();
     fake.config.forwarded_ports_set = Some("forwarded_ports".into());
@@ -553,7 +553,7 @@ fn the_forwarded_port_is_shown_and_does_not_count_as_tampering() {
     let live = |fake: &mut Fake, elements: &str, end: &str| {
         let listing = table(elements, end);
         fake.replace("/ns.nft", &*table("", ""));
-        fake.replace("inet vpnc", &*listing);
+        fake.replace("inet wyrmhole", &*listing);
     };
     live(&mut fake, "\t\telements = { 53186 timeout 1m }\n", "");
     assert_eq!(fake.problems(), []);
@@ -590,7 +590,11 @@ fn the_forwarded_port_is_shown_and_does_not_count_as_tampering() {
             panic!("{report}");
         };
         assert!(problem.message.starts_with("cannot read"), "{report}");
-        assert!(problem.hint.ends_with("list set inet vpnc forwarded_ports"));
+        assert!(
+            problem
+                .hint
+                .ends_with("list set inet wyrmhole forwarded_ports")
+        );
     });
 }
 

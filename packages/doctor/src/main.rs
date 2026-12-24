@@ -4,13 +4,13 @@ use std::process::ExitCode;
 
 use lexopt::prelude::*;
 use nix::unistd::geteuid;
-use vpn_confinement_doctor::host::Host;
-use vpn_confinement_doctor::inspect::inspect;
-use vpn_confinement_doctor::manifest::Manifest;
-use vpn_confinement_doctor::report::to_json;
+use wyrmhole_doctor::host::Host;
+use wyrmhole_doctor::inspect::inspect;
+use wyrmhole_doctor::manifest::Manifest;
+use wyrmhole_doctor::report::to_json;
 
-const USAGE: &str = "usage: vpn-confinement-doctor [-h] [--json] [namespace]";
-const HELP: &str = "Check VPN confinement namespaces on this host. Read-only and local.
+const USAGE: &str = "usage: wyrmhole-doctor [-h] [--json] [namespace]";
+const HELP: &str = "Check Wyrmhole namespaces on this host. Read-only and local.
 
   namespace   configured namespace; default: all
   --json      print a machine-readable report

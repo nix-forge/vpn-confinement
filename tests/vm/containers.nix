@@ -6,7 +6,7 @@ let
   inherit (common) tunnel;
 in
 {
-  name = "vpn-confinement-containers";
+  name = "wyrmhole-containers";
 
   nodes.provider = { pkgs, ... }: {
     imports = [ ./provider.nix ];
@@ -25,7 +25,7 @@ in
       };
       systemPackages = [ pkgs.curl ];
     };
-    services.vpnConfinement.namespaces.vpn = {
+    services.wyrmhole.namespaces.vpn = {
       wireguard.configFile = "/etc/provider.conf";
       publishToLocalhost.tcp = [ 8090 ];
     };
@@ -68,7 +68,7 @@ in
       import json
 
       def doctor():
-          return json.loads(client.succeed("vpn-confinement-doctor --json || true"))[0]
+          return json.loads(client.succeed("wyrmhole-doctor --json || true"))[0]
 
       start_all()
       provider.wait_for_unit("canary.service")
@@ -97,7 +97,7 @@ in
           assert not int(caps, 16) & (1 << 12 | 1 << 13 | 1 << 21), caps
 
       with subtest("the doctor checks it, and it follows the tunnel"):
-          client.wait_until_succeeds("vpn-confinement-doctor", timeout=60)
+          client.wait_until_succeeds("wyrmhole-doctor", timeout=60)
           report = doctor()
           assert report["services"]["podman-web"]["processAttached"], report
           assert report["services"]["podman-web"]["resolvConfBound"], report

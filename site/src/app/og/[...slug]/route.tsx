@@ -8,7 +8,14 @@ import { source } from "@/lib/source";
 export const revalidate = false;
 export const dynamicParams = false;
 
-const logo = `data:image/png;base64,${readFileSync(join(process.cwd(), "public/logo.png"), "base64")}`;
+const wyrm = `data:image/svg+xml;base64,${readFileSync(join(process.cwd(), "public/wyrm.svg"), "base64")}`;
+
+const font = readFileSync(
+  join(
+    process.cwd(),
+    "node_modules/@fontsource/funnel-display/files/funnel-display-latin-700-normal.woff",
+  ),
+);
 
 /** Social preview images. /og/image.png is the one of the landing page. */
 export async function GET(
@@ -27,26 +34,45 @@ export async function GET(
         display: "flex",
         flexDirection: "column",
         justifyContent: "space-between",
-        padding: 72,
-        background: "#110d0e",
-        color: "#f1ebec",
-        borderBottom: "14px solid #be1824",
+        padding: "60px 64px",
+        background: "#d8f1e4",
+        color: "#10241f",
+        fontFamily: "Funnel Display",
       }}
     >
-      <div style={{ display: "flex", alignItems: "center", gap: 24 }}>
-        <img src={logo} alt="" width={96} height={96} />
-        <span style={{ fontSize: 38 }}>{appName} for NixOS</span>
-      </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-        <span style={{ fontSize: 76, lineHeight: 1.1 }}>
+      <img
+        src={wyrm}
+        alt=""
+        width={520}
+        height={500}
+        style={{ position: "absolute", right: 24, bottom: 0 }}
+      />
+      <span style={{ fontSize: 40, letterSpacing: "-0.02em" }}>
+        {appName} for NixOS
+      </span>
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 24,
+          width: 600,
+        }}
+      >
+        <span
+          style={{ fontSize: 68, lineHeight: 1.04, letterSpacing: "-0.03em" }}
+        >
           {page?.data.title ?? "Your service uses the VPN, or nothing at all."}
         </span>
-        <span style={{ fontSize: 34, lineHeight: 1.4, color: "#b3a8aa" }}>
+        <span style={{ fontSize: 29, lineHeight: 1.35, color: "#3c5a51" }}>
           {page?.data.description ?? tagline}
         </span>
       </div>
     </div>,
-    { width: 1200, height: 630 },
+    {
+      width: 1200,
+      height: 630,
+      fonts: [{ name: "Funnel Display", data: font, weight: 700 }],
+    },
   );
 }
 

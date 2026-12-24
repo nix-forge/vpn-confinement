@@ -17,7 +17,7 @@ let
   };
 in
 {
-  name = "vpn-confinement-services";
+  name = "wyrmhole-services";
 
   nodes.machine =
     { pkgs, ... }:
@@ -60,7 +60,7 @@ in
         linger = true;
       };
 
-      services.vpnConfinement.namespaces = {
+      services.wyrmhole.namespaces = {
         # Every service check: non-root, no capabilities, verified commands.
         apps = {
           wireguard.interface = "wg-apps";
@@ -123,13 +123,13 @@ in
         # Provider files and RPC credentials for the examples.
         example-secrets = {
           before = [
-            "vpn-confinement-config-file@downloads.service"
-            "vpn-confinement-config-file@torrents.service"
+            "wyrmhole-config-file@downloads.service"
+            "wyrmhole-config-file@torrents.service"
             "transmission.service"
           ];
           requiredBy = [
-            "vpn-confinement-config-file@downloads.service"
-            "vpn-confinement-config-file@torrents.service"
+            "wyrmhole-config-file@downloads.service"
+            "wyrmhole-config-file@torrents.service"
             "transmission.service"
           ];
           serviceConfig = {
@@ -138,9 +138,9 @@ in
           };
           script = ''
             umask 077
-            mkdir -p /var/lib/vpn-confinement
+            mkdir -p /var/lib/wyrmhole
             for name in downloads torrents; do
-              cat > "/var/lib/vpn-confinement/$name.conf" <<CONFIG
+              cat > "/var/lib/wyrmhole/$name.conf" <<CONFIG
             [Interface]
             PrivateKey = $(${lib.getExe pkgs.wireguard-tools} genkey)
             Address = 10.0.0.2/32
@@ -152,7 +152,7 @@ in
             CONFIG
             done
             printf '%s' '{"rpc-username":"test-user","rpc-password":"test-password"}' \
-              > /var/lib/vpn-confinement/transmission-rpc.json
+              > /var/lib/wyrmhole/transmission-rpc.json
           '';
         };
       };
@@ -177,7 +177,7 @@ in
   testScript =
     { nodes, ... }:
     let
-      apps = nodes.machine.services.vpnConfinement.namespaces.apps.derived.hostLink;
+      apps = nodes.machine.services.wyrmhole.namespaces.apps.derived.hostLink;
     in
     ''
       import json
@@ -187,7 +187,7 @@ in
           return json.loads(machine.succeed(f"cat /var/lib/{unit}/report.json"))
 
       def doctor(namespace):
-          return json.loads(machine.succeed(f"vpn-confinement-doctor {namespace} --json || true"))[0]
+          return json.loads(machine.succeed(f"wyrmhole-doctor {namespace} --json || true"))[0]
 
       def attached(unit, namespace):
           pid = machine.succeed(f"systemctl show {unit} -p MainPID --value").strip()
@@ -202,7 +202,7 @@ in
       except Exception:
           print(machine.execute(
               "cat /var/lib/probe/report.json; ip netns exec apps wg show; wg show wg-peer;"
-              " ip rule; ip route show table all; nft list ruleset; journalctl -u probe -u 'vpn-confinement*' --no-pager"
+              " ip rule; ip route show table all; nft list ruleset; journalctl -u probe -u 'wyrmhole*' --no-pager"
           )[1])
           raise
 
@@ -272,8 +272,8 @@ in
           machine.succeed("nc -w 3 ${apps.nsAddressIPv4} 18080 | grep -q namespace-listener")
           assert attached("echo", "apps")
 
-      with subtest("vpn-confinement-run confines one command like a service"):
-          run = "vpn-confinement-run apps"
+      with subtest("wyrmhole-run confines one command like a service"):
+          run = "wyrmhole-run apps"
           machine.succeed(f"{run} grep -q 'CapEff:.0000000000000000' /proc/self/status")
           assert machine.succeed(f"{run} id -u").strip() != "0"
           machine.fail(f"{run} test -e /run/dbus/system_bus_socket")
@@ -285,25 +285,25 @@ in
           for signal in ["HUP", "INT", "TERM"]:
               assert machine.execute(f"timeout -k 30 -s {signal} 3 {run} sleep 4321")[0] == 124
               machine.fail("pgrep -fx '[^ ]*sleep 4321'")
-          status, output = machine.execute("vpn-confinement-run other true 2>&1")
+          status, output = machine.execute("wyrmhole-run other true 2>&1")
           assert status == 2 and "choose one of: apps, downloads, rooty, torrents" in output, output
           # Starts a stopped tunnel, and waits for its routes.
-          machine.succeed("systemctl stop wireguard-wg-apps vpn-confinement-endpoint-pinning@apps vpn-confinement-netns@apps")
+          machine.succeed("systemctl stop wireguard-wg-apps wyrmhole-endpoint-pinning@apps wyrmhole-netns@apps")
           machine.succeed(f"{run} grep -q wg-apps /proc/net/route")
           machine.succeed("systemctl is-active wireguard-wg-apps.service")
           # The services stopped with the tunnel, socat with an error status.
           machine.succeed("systemctl reset-failed echo; systemctl start probe probe-baseline echo.socket")
-          machine.wait_until_succeeds("vpn-confinement-doctor apps", timeout=60)
+          machine.wait_until_succeeds("wyrmhole-doctor apps", timeout=60)
 
       with subtest("the doctor reports health and detects tampering"):
           healthy = doctor("apps")
           assert not healthy["problems"] and healthy["firewall"] == "match", healthy
           assert healthy["services"]["probe"]["processAttached"], healthy
-          machine.succeed("ip netns exec apps nft insert rule inet vpnc output accept")
+          machine.succeed("ip netns exec apps nft insert rule inet wyrmhole output accept")
           assert [p["code"] for p in doctor("apps")["problems"]] == ["firewall"]
           machine.succeed("systemctl restart wireguard-wg-apps.service")
           # Healthy again once every wanted service in the namespace is back.
-          machine.wait_until_succeeds("vpn-confinement-doctor apps", timeout=60)
+          machine.wait_until_succeeds("wyrmhole-doctor apps", timeout=60)
           machine.succeed("ip netns exec apps wg set wg-apps peer ${common.keys.server.public} remove")
           assert "peers" in [p["code"] for p in doctor("apps")["problems"]]
           machine.succeed("systemctl restart wireguard-wg-apps.service")

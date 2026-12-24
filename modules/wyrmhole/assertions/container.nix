@@ -12,7 +12,7 @@
 }:
 let
   inherit (lib) concatStringsSep optionals;
-  cfg = config.services.vpnConfinement;
+  cfg = config.services.wyrmhole;
   names = import ../names.nix { inherit lib; };
   audit = import ../service-audit.nix { inherit lib; };
   containers = config.virtualisation.oci-containers;
@@ -52,7 +52,7 @@ let
     in
     [
       (check (name != null)
-        "${c}.vpn.enable requires vpn.namespace, or services.vpnConfinement.defaultNamespace (set automatically when exactly one namespace is enabled)."
+        "${c}.vpn.enable requires vpn.namespace, or services.wyrmhole.defaultNamespace (set automatically when exactly one namespace is enabled)."
       )
       (check (
         name == null || (ns != null && ns.enable)
@@ -65,11 +65,11 @@ let
       (check ((container.podman.user or "root") == "root")
         "${c}.podman.user must be root: rootless Podman cannot join the namespace. The processes in the container can still run as another user, with ${c}.user."
       )
-      (check (container.networks == [ (names.containerNetwork name) ])
-        "${c}.networks is set by vpn-confinement; remove other networks, which are outside the namespace."
-      )
+      (check (
+        container.networks == [ (names.containerNetwork name) ]
+      ) "${c}.networks is set by wyrmhole; remove other networks, which are outside the namespace.")
       (check (container.ports == [ ])
-        "${c}.ports has no effect in a VPN confinement namespace. Use services.vpnConfinement.namespaces.${shown}.publishToLocalhost.tcp or publishToLan.tcp with the port inside the container."
+        "${c}.ports has no effect in a Wyrmhole namespace. Use services.wyrmhole.namespaces.${shown}.publishToLocalhost.tcp or publishToLan.tcp with the port inside the container."
       )
       (check (
         !container.privileged
@@ -78,13 +78,13 @@ let
         "${c}.capabilities grants ${concatStringsSep ", " dangerous}, which can undermine confinement. Remove them."
       )
       (check (options == [ ])
-        "${c} has the Podman options ${concatStringsSep ", " options} in extraOptions or preRunExtraOptions, which vpn-confinement sets itself or cannot check. Remove them, and use volumes for mounts."
+        "${c} has the Podman options ${concatStringsSep ", " options} in extraOptions or preRunExtraOptions, which wyrmhole sets itself or cannot check. Remove them, and use volumes for mounts."
       )
       (check (volumes == [ ])
         "${c}.volumes mounts ${concatStringsSep ", " volumes}, which reaches a host resolver, service manager or container engine that acts outside the tunnel. Remove it."
       )
       (check (replaced == [ ])
-        "${c}.volumes must keep the ${concatStringsSep " and " replaced} that vpn-confinement mounts, and mount nothing else there."
+        "${c}.volumes must keep the ${concatStringsSep " and " replaced} that wyrmhole mounts, and mount nothing else there."
       )
       (check (ns.securityProfile != "highAssurance" && ns.servicePolicy != "enforced")
         "${c} is in namespace ${shown}, whose securityProfile = \"highAssurance\" or servicePolicy = \"enforced\" rejects containers, because evaluation cannot check what runs in an image."

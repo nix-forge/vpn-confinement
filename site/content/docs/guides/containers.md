@@ -7,8 +7,8 @@ Containers from `virtualisation.oci-containers` can use a namespace too. Set
 `vpn.enable` on the container:
 
 ```nix
-services.vpnConfinement.namespaces.vpn = {
-  wireguard.configFile = "/var/lib/vpn-confinement/vpn.conf";
+services.wyrmhole.namespaces.vpn = {
+  wireguard.configFile = "/var/lib/wyrmhole/vpn.conf";
   publishToLocalhost.tcp = [ 8080 ]; # the port inside the container
 };
 
@@ -24,7 +24,7 @@ virtualisation.oci-containers = {
 
 The container joins the namespace: the tunnel is its only way out, and it uses
 the namespace's DNS servers. It starts after the tunnel and stops with it.
-`sudo vpn-confinement-doctor` checks it like a service.
+`sudo wyrmhole-doctor` checks it like a service.
 
 - **Remove `ports`.** Publish ports with `publishToLocalhost` or `publishToLan`,
   as for a [web UI](./web-ui.md). There is no port mapping in the container.

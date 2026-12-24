@@ -216,7 +216,7 @@ let
   # A table's name, and a store file that replaces that table.
   policy = name: kind: tableName: body: include: {
     name = tableName;
-    file = "${pkgs.writeText "vpn-confinement-${name}-${kind}.nft" (table tableName body include)}";
+    file = "${pkgs.writeText "wyrmhole-${name}-${kind}.nft" (table tableName body include)}";
   };
 in
 {

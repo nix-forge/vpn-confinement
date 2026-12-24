@@ -12,13 +12,13 @@ let
   # NixOS loads NSS modules only through nscd, which confined services cannot
   # reach. LD_LIBRARY_PATH names this directory, so nss-systemd resolves
   # DynamicUser and userdb names in-process without host DNS.
-  nssSystemd = pkgs.linkFarm "vpn-confinement-nss-systemd" {
+  nssSystemd = pkgs.linkFarm "wyrmhole-nss-systemd" {
     "lib/libnss_systemd.so.2" = "${systemd}/lib/libnss_systemd.so.2";
   };
 
   # passwd and group also use nss-systemd; hosts never leave files and the
   # namespace resolv.conf.
-  nsswitchConf = pkgs.writeText "vpn-confinement-nsswitch.conf" ''
+  nsswitchConf = pkgs.writeText "wyrmhole-nsswitch.conf" ''
     passwd: files systemd
     group: files systemd
     shadow: files
@@ -47,7 +47,7 @@ rec {
     if ns.wireguard.configFile != null then
       (names.configFileOutputs name).resolvConf
     else
-      "${pkgs.writeText "vpn-confinement-${name}.resolv.conf" ''
+      "${pkgs.writeText "wyrmhole-${name}.resolv.conf" ''
         ${lib.concatMapStringsSep "\n" (server: "nameserver ${server}") ns.dns.servers}
         ${lib.optionalString (ns.dns.search != [ ]) "search ${lib.concatStringsSep " " ns.dns.search}"}
         options edns0
@@ -78,7 +78,7 @@ rec {
   # /etc/hosts, as host.containers.internal.
   containerVolumes = name: ns: [
     "${resolvConf name ns}:/etc/resolv.conf:ro"
-    "${pkgs.writeText "vpn-confinement-hosts" ''
+    "${pkgs.writeText "wyrmhole-hosts" ''
       127.0.0.1 localhost
       ::1 localhost
     ''}:/etc/hosts:ro"

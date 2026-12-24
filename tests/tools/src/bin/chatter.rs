@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::Duration;
 
-use vpn_confinement_test_tools::{ECHO_PORT, http, now, replace, resolve};
+use wyrmhole_test_tools::{ECHO_PORT, http, now, replace, resolve};
 
 const TIMEOUT: Duration = Duration::from_millis(400);
 

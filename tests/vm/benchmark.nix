@@ -22,13 +22,13 @@ in
     };
   };
   config = {
-    name = "vpn-confinement-benchmark";
+    name = "wyrmhole-benchmark";
     nodes.machine = {
       imports = [
         ../../modules
         ./loopback-peer.nix
       ];
-      services.vpnConfinement.namespaces.vpnapps = {
+      services.wyrmhole.namespaces.vpnapps = {
         wireguard.interface = "wg0";
         dns.servers = [ server ];
       };
@@ -66,11 +66,11 @@ in
       }
       def cpu_sample():
           return list(map(int, machine.succeed("head -n 1 /proc/stat").split()[1:9]))
-      machine.succeed("ip netns exec vpnapps nft list table inet vpnc > /tmp/benchmark-policy.nft")
+      machine.succeed("ip netns exec vpnapps nft list table inet wyrmhole > /tmp/benchmark-policy.nft")
       # Alternate order to reduce a simple warmup/order bias.
       for iteration in range(3):
           for mode in (["confinement", "wireguard-only"] if iteration % 2 == 0 else ["wireguard-only", "confinement"]):
-              machine.succeed("ip netns exec vpnapps nft destroy table inet vpnc")
+              machine.succeed("ip netns exec vpnapps nft destroy table inet wyrmhole")
               if mode == "confinement":
                   machine.succeed("ip netns exec vpnapps nft -f /tmp/benchmark-policy.nft")
               for label, flags in [("tcp", ""), ("tcp-parallel", "-P ${toString config.benchmark.streams}"), ("udp-100mbit", "-u -b 100M")]:

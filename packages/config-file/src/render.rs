@@ -238,7 +238,7 @@ mod tests {
             ipv6,
             dns_servers: dns.iter().map(|a| a.parse().unwrap()).collect(),
             dns_search: Vec::new(),
-            namespace_table: "vpnc".into(),
+            namespace_table: "wyrmhole".into(),
             pinning_table: "pins".into(),
             outputs: Outputs::default(),
             load_pinning: Vec::new(),
@@ -260,7 +260,7 @@ mod tests {
         let files = render("192.0.2.1:51820", &settings(false, &[])).unwrap();
         assert_eq!(
             files.dns_elements,
-            "add element inet vpnc dns_ipv4 { 10.2.0.1 }\n"
+            "add element inet wyrmhole dns_ipv4 { 10.2.0.1 }\n"
         );
         assert_eq!(
             files.endpoint_elements,
@@ -313,7 +313,7 @@ mod tests {
         assert_eq!(files.resolv_conf, "nameserver 10.9.9.9\noptions edns0\n");
         assert_eq!(
             files.dns_elements,
-            "add element inet vpnc dns_ipv4 { 10.9.9.9 }\n"
+            "add element inet wyrmhole dns_ipv4 { 10.9.9.9 }\n"
         );
     }
 }

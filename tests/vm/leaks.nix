@@ -20,7 +20,7 @@ let
   };
 in
 {
-  name = "vpn-confinement-leaks";
+  name = "wyrmhole-leaks";
 
   # Workloads for both nodes (tests/tools).
   defaults = { pkgs, ... }: { _module.args.tools = pkgs.callPackage ../tools/package.nix { }; };
@@ -202,7 +202,7 @@ in
 
       environment.etc = keyFile "a" keys.a.private // keyFile "b" keys.b.private;
 
-      services.vpnConfinement.namespaces = {
+      services.wyrmhole.namespaces = {
         # Defaults: strict DNS, IPv6 disabled, all tunnel egress, endpoint pinning.
         a = {
           wireguard.interface = "wg-a";
@@ -280,7 +280,7 @@ in
       };
 
       # A policy change applied with switch-to-configuration.
-      specialisation.alt.configuration.services.vpnConfinement.namespaces.a.egress = {
+      specialisation.alt.configuration.services.wyrmhole.namespaces.a.egress = {
         mode = "allowList";
         allowedCidrs = [ "${tunnel.server4}/32" ];
         allowedTcpPorts = [ 8080 ];
@@ -301,7 +301,7 @@ in
     let
       isp4 = nodes.isp.networking.primaryIPAddress;
       isp6 = nodes.isp.networking.primaryIPv6Address;
-      hostLink = name: nodes.client.services.vpnConfinement.namespaces.${name}.derived.hostLink;
+      hostLink = name: nodes.client.services.wyrmhole.namespaces.${name}.derived.hostLink;
 
       # tcpdump filters that classify every captured packet.
       filters =
@@ -393,11 +393,11 @@ in
           # A root process in the namespace cannot reach another resolver either.
           client.fail("ip netns exec a dig +time=1 +tries=1 @${isp4} root-direct.test")
 
-      with subtest("vpn-confinement-run sends a command's traffic through the tunnel"):
+      with subtest("wyrmhole-run sends a command's traffic through the tunnel"):
           # The final check would find it on the uplink.
-          client.succeed("vpn-confinement-run a curl -sf --max-time 3 http://${isp4}:8080 | grep -q canary")
-          client.succeed("vpn-confinement-run a getent ahostsv4 run.test | grep -q ${tunnel.server4}")
-          client.succeed("vpn-confinement-run a ping -c 1 -W 3 ${tunnel.server4}")
+          client.succeed("wyrmhole-run a curl -sf --max-time 3 http://${isp4}:8080 | grep -q canary")
+          client.succeed("wyrmhole-run a getent ahostsv4 run.test | grep -q ${tunnel.server4}")
+          client.succeed("wyrmhole-run a ping -c 1 -W 3 ${tunnel.server4}")
 
       with subtest("IPv6 is offered on the uplink but stays off in namespace a"):
           client.wait_until_succeeds("ip -6 route show default | grep -q 'via fe80'")
@@ -435,7 +435,7 @@ in
           wait_marker("a", present={"tunnel4", "dns"})
           assert netns_inode("chatter-a", "a")
           assert client.succeed("systemctl show chatter-b -p MainPID --value") == b_pid
-          report = json.loads(client.succeed("vpn-confinement-doctor b --json"))[0]
+          report = json.loads(client.succeed("wyrmhole-doctor b --json"))[0]
           assert report["endpointPinning"] == "match" and not report["problems"], report
 
       with subtest("restarting host nftables leaves the namespaces and services running"):
@@ -466,14 +466,14 @@ in
           # A deleted namespace name keeps its rules with the running process.
           pid = client.succeed("systemctl show chatter-a -p MainPID --value").strip()
           client.succeed("ip netns del a")
-          client.succeed(f"nsenter -t {pid} -n nft list chain inet vpnc output | grep -q 'policy drop'")
+          client.succeed(f"nsenter -t {pid} -n nft list chain inet wyrmhole output | grep -q 'policy drop'")
           # Without the namespace file the service cannot start anywhere else:
           # systemd refuses to spawn it (exit 225/NETWORK).
           client.execute("systemctl restart chatter-a.service")
           client.wait_until_succeeds("systemctl is-failed chatter-a.service", timeout=30)
           status = client.succeed("systemctl show chatter-a -p ExecMainStatus --value").strip()
           assert status == "225", f"chatter-a exited with {status}, not 225/NETWORK"
-          client.succeed("systemctl restart vpn-confinement-netns@a.service")
+          client.succeed("systemctl restart wyrmhole-netns@a.service")
           client.succeed("systemctl start chatter-a.service web-a.service")
           wait_marker("a", present={"tunnel4", "dns", "clearnet4"})
 

@@ -1,4 +1,4 @@
-# The diagnostic command, without a configuration: modules/vpn-confinement/doctor.nix
+# The diagnostic command, without a configuration: modules/wyrmhole/doctor.nix
 # wraps it with the manifest of one host. Every host builds the same package.
 { lib, rustPlatform }:
 let

@@ -265,7 +265,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
-name = "vpn-confinement-doctor"
+name = "wyrmhole-doctor"
 version = "0.1.0"
 dependencies = [
  "lexopt",
@@ -276,12 +276,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "vpn-confinement-doctor-fuzz"
+name = "wyrmhole-doctor-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "serde_json",
- "vpn-confinement-doctor",
+ "wyrmhole-doctor",
 ]
 
 [[package]]

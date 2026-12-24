@@ -16,13 +16,13 @@ rec {
   interfaceNamePattern = "[A-Za-z0-9]([A-Za-z0-9_.-]{0,13}[A-Za-z0-9])?";
 
   # Units, one per namespace.
-  netnsUnit = name: "vpn-confinement-netns@${name}";
-  configFileUnit = name: "vpn-confinement-config-file@${name}";
-  endpointPinningUnit = name: "vpn-confinement-endpoint-pinning@${name}";
-  endpointResolverUnit = name: "vpn-confinement-endpoint-resolver@${name}";
-  portForwardingUnit = name: "vpn-confinement-port-forwarding@${name}";
+  netnsUnit = name: "wyrmhole-netns@${name}";
+  configFileUnit = name: "wyrmhole-config-file@${name}";
+  endpointPinningUnit = name: "wyrmhole-endpoint-pinning@${name}";
+  endpointResolverUnit = name: "wyrmhole-endpoint-resolver@${name}";
+  portForwardingUnit = name: "wyrmhole-port-forwarding@${name}";
   # A path unit and its service.
-  portChangedUnit = name: "vpn-confinement-port-changed@${name}";
+  portChangedUnit = name: "wyrmhole-port-changed@${name}";
   # The nixpkgs name, also when config-file.nix defines the tunnel: the service
   # creates the interface, and the target of the same name is reached when its
   # peers and routes are set.
@@ -42,9 +42,9 @@ rec {
   # connect-lan, publish-localhost or publish-lan, and the port it listens on.
   proxyUnit =
     kind: name: port:
-    "vpn-confinement-${kind}@${name}-${toString port}";
-  proxyUser = unit: "vpnc-proxy-${shortHash unit}";
-  portForwardingUser = name: "vpnc-port-${shortHash name}";
+    "wyrmhole-${kind}@${name}-${toString port}";
+  proxyUser = unit: "wyrm-proxy-${shortHash unit}";
+  portForwardingUser = name: "wyrm-port-${shortHash name}";
 
   # Paths.
   netnsPath = name: "/run/netns/${name}";
@@ -52,10 +52,10 @@ rec {
   containerNetwork = name: "ns:${netnsPath name}";
   # Under /etc. A fixed path, so that a policy change does not change the unit.
   # systemd then reloads it, and the tunnel and its services keep running.
-  policyFile = name: "vpn-confinement/${name}/policy.nft";
+  policyFile = name: "wyrmhole/${name}/policy.nft";
   # Under /run. What wireguard.configFile says is known only at run time: the
   # config-file unit keeps it here, in one file for each reader.
-  configFileRuntimeDirectory = name: "vpn-confinement/${name}";
+  configFileRuntimeDirectory = name: "wyrmhole/${name}";
   configFileDirectory = name: "/run/${configFileRuntimeDirectory name}";
   configFileOutputs =
     name:
@@ -72,7 +72,7 @@ rec {
       endpoints = "endpoints.json";
     };
   # Also under /run, but written by an unprivileged unit, so apart from the keys.
-  portForwardingRuntimeDirectory = name: "vpn-confinement-port/${name}";
+  portForwardingRuntimeDirectory = name: "wyrmhole-port/${name}";
   portForwardingOutputs =
     name:
     lib.mapAttrs (_: file: "/run/${portForwardingRuntimeDirectory name}/${file}") {
@@ -86,10 +86,10 @@ rec {
 
   # nftables tables of family inet. The first is the only table in its
   # namespace; the others share the host's with everything else there.
-  namespaceTable = "vpnc";
+  namespaceTable = "wyrmhole";
   forwardedPortsSet = "forwarded_ports";
-  endpointPinningTable = name: "vpn-confinement-endpoint-pinning-${name}";
-  hostLinkTable = name: "vpn-confinement-host-link-${name}";
+  endpointPinningTable = name: "wyrmhole-endpoint-pinning-${name}";
+  hostLinkTable = name: "wyrmhole-host-link-${name}";
 
   # Interface names have at most 15 characters, hence the hash.
   hostLinkInterface =

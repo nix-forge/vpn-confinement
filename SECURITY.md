@@ -13,7 +13,7 @@ fixes are documented in release notes or security advisories.
 ## Reporting a vulnerability
 
 Do not open a public issue. Submit a report through
-[GitHub private vulnerability reporting](https://github.com/nix-forge/vpn-confinement/security/advisories/new).
+[GitHub private vulnerability reporting](https://github.com/nix-forge/wyrmhole/security/advisories/new).
 If that form is unavailable, contact the maintainer through the private address
 listed on the GitHub profile and request an encrypted channel.
 

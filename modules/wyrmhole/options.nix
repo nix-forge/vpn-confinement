@@ -11,7 +11,7 @@ let
   addresses = import ./addresses.nix { inherit lib; };
   names = import ./names.nix { inherit lib; };
   vpnTypes = import ./types.nix { inherit lib; };
-  cfg = config.services.vpnConfinement;
+  cfg = config.services.wyrmhole;
   enabledNames = lib.attrNames (lib.filterAttrs (_: ns: ns.enable) cfg.namespaces);
 
   option =
@@ -432,11 +432,11 @@ let
     };
 in
 {
-  options.services.vpnConfinement = {
+  options.services.wyrmhole = {
     enable = mkOption {
       type = types.bool;
       default = cfg.namespaces != { };
-      defaultText = literalExpression "services.vpnConfinement.namespaces != { }";
+      defaultText = literalExpression "services.wyrmhole.namespaces != { }";
       description = "Whether to confine selected systemd services to per-namespace WireGuard tunnels.";
     };
 
@@ -452,7 +452,7 @@ in
       default = { };
       description = ''
         Confinement namespaces keyed by name. Each gets a network namespace
-        (unit vpn-confinement-netns@<name>), a default-drop nftables policy and
+        (unit wyrmhole-netns@<name>), a default-drop nftables policy and
         a WireGuard interface. A new firewall policy is loaded in place.
         Changing the interface, ipv6.mode or whether there is a host link
         rebuilds the namespace and restarts its tunnel and services.

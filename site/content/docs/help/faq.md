@@ -32,7 +32,7 @@ backend, so keep `networking.wireguard.useNetworkd = false`.
 
 ## Can I run a single command through the VPN?
 
-Yes, with [`vpn-confinement-run`](../guides/run-a-command.md). With `--desktop`,
+Yes, with [`wyrmhole-run`](../guides/run-a-command.md). With `--desktop`,
 it also runs [desktop apps](../guides/run-a-command.md#run-a-desktop-app) on
 Wayland.
 
@@ -70,7 +70,7 @@ your provider.
 ## How do I know it works?
 
 Run the check in the [quick start](../quick-start.mdx#switch-and-check), then
-`sudo vpn-confinement-doctor`. The project's own tests also
-[watch from outside](https://github.com/nix-forge/vpn-confinement/blob/main/tests/vm/leaks.nix):
+`sudo wyrmhole-doctor`. The project's own tests also
+[watch from outside](https://github.com/nix-forge/wyrmhole/blob/main/tests/vm/leaks.nix):
 a second virtual machine records everything the host sends, from boot onward,
 and the test fails if anything other than WireGuard traffic leaves.

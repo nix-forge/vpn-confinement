@@ -10,10 +10,10 @@ use std::sync::LazyLock;
 
 use libfuzzer_sys::fuzz_target;
 use serde_json::json;
-use vpn_confinement_doctor::host::Host;
-use vpn_confinement_doctor::inspect::inspect;
-use vpn_confinement_doctor::manifest::Manifest;
-use vpn_confinement_doctor::report::to_json;
+use wyrmhole_doctor::host::Host;
+use wyrmhole_doctor::inspect::inspect;
+use wyrmhole_doctor::manifest::Manifest;
+use wyrmhole_doctor::report::to_json;
 
 static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
     serde_json::from_value(json!({

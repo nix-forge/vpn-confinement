@@ -18,7 +18,7 @@ review process and an evidence-backed assessment of all other Level 3 controls.
 
 ## Project scope and releases
 
-vpn-confinement provides fail-closed network namespaces, WireGuard routing,
+Wyrmhole provides fail-closed network namespaces, WireGuard routing,
 nftables policy, and DNS controls for selected NixOS services. It does not
 currently publish compiled GitHub release assets or official GitHub releases.
 The documentation site is the public release surface. A future source release

@@ -3,11 +3,15 @@ title: Introduction
 description: Send one service through a VPN, keep the rest of the host as it is, and stop traffic when the tunnel drops.
 ---
 
-VPN Confinement is a NixOS module. You point it at your provider's WireGuard
-file, set `vpn.enable = true` on a systemd service, and that service can reach the
-Internet only through the tunnel. Every other service keeps its normal network.
+Wyrmhole is a NixOS module. You point it at your provider's WireGuard file, set
+`vpn.enable = true` on a systemd service, and that service can reach the Internet
+only through the tunnel. Every other service keeps its normal network.
 
-<ConfinementDiagram />
+<div className="not-prose rounded-2xl bg-stage p-6 text-stage-muted">
+  <div className="mx-auto max-w-lg">
+    <TunnelDemo />
+  </div>
+</div>
 
 If the tunnel goes down, the service loses its connection. It has no other
 route to fall back to, so your real address is not exposed.

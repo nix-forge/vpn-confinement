@@ -1,4 +1,4 @@
-# The program behind wireguard.configFile. modules/vpn-confinement/config-file.nix
+# The program behind wireguard.configFile. modules/wyrmhole/config-file.nix
 # runs it with the settings of one namespace.
 { lib, rustPlatform }:
 let

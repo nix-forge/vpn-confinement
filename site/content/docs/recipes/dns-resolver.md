@@ -11,10 +11,10 @@ gets no answer.
 ```nix
 { config, lib, ... }:
 let
-  link = config.services.vpnConfinement.namespaces.vpn.derived.hostLink;
+  link = config.services.wyrmhole.namespaces.vpn.derived.hostLink;
 in
 {
-  services.vpnConfinement.namespaces.vpn = {
+  services.wyrmhole.namespaces.vpn = {
     dns.servers = [ "10.64.0.1" ];
     publishToHost = {
       tcp = [ 53 ];

@@ -9,7 +9,7 @@ let
   dead = "192.168.1.77";
 in
 {
-  name = "vpn-confinement-config-file";
+  name = "wyrmhole-config-file";
 
   nodes.provider = { pkgs, ... }: {
     imports = [ ./provider.nix ];
@@ -35,7 +35,7 @@ in
         pkgs.wireguard-tools
       ];
     };
-    services.vpnConfinement.namespaces.vpn.wireguard.configFile = "/etc/provider.conf";
+    services.wyrmhole.namespaces.vpn.wireguard.configFile = "/etc/provider.conf";
     systemd.services.app = {
       wantedBy = [ "multi-user.target" ];
       vpn.enable = true;
@@ -50,13 +50,13 @@ in
     { nodes, ... }:
     let
       provider = nodes.provider.networking.primaryIPAddress;
-      canary = "vpn-confinement-run vpn curl -sf --max-time 3 http://${tunnel.server4}:8080 | grep -q canary";
+      canary = "wyrmhole-run vpn curl -sf --max-time 3 http://${tunnel.server4}:8080 | grep -q canary";
     in
     ''
       import json
 
       def doctor():
-          return json.loads(client.succeed("vpn-confinement-doctor --json || true"))[0]
+          return json.loads(client.succeed("wyrmhole-doctor --json || true"))[0]
 
       provider.start()
       provider.wait_for_unit("canary.service")
@@ -65,7 +65,7 @@ in
       with subtest("services start before the endpoint's name resolves, without a connection"):
           client.wait_for_unit("app.service")
           client.wait_for_unit("multi-user.target")
-          client.wait_until_succeeds("journalctl -u vpn-confinement-endpoint-resolver@vpn | grep -q 'cannot resolve vpn.provider.example'")
+          client.wait_until_succeeds("journalctl -u wyrmhole-endpoint-resolver@vpn | grep -q 'cannot resolve vpn.provider.example'")
           report = doctor()
           assert [p["code"] for p in report["problems"]] == ["endpoint"], report
           client.fail("${canary}")
@@ -73,12 +73,12 @@ in
       with subtest("the endpoint is pinned to what its name resolves to, and moves on from a dead address"):
           provider.succeed("printf '%s vpn.provider.example\\n' ${dead} > /run/uplink-hosts; systemctl start uplink-dns")
           client.wait_until_succeeds("ip netns exec vpn wg show wg0 endpoints | grep -q ${dead}:${port}", timeout=60)
-          client.succeed("nft list table inet vpn-confinement-endpoint-pinning-vpn | grep -q '${dead} . ${port}'")
+          client.succeed("nft list table inet wyrmhole-endpoint-pinning-vpn | grep -q '${dead} . ${port}'")
           provider.succeed("printf '%s vpn.provider.example\\n' ${provider} > /run/uplink-hosts; systemctl restart uplink-dns")
           client.wait_until_succeeds("ip netns exec vpn wg show wg0 endpoints | grep -q ${provider}:${port}", timeout=90)
           client.fail("nft list ruleset | grep -q ${dead}")
           client.wait_until_succeeds("${canary}", timeout=30)
-          client.wait_until_succeeds("vpn-confinement-doctor", timeout=30)
+          client.wait_until_succeeds("wyrmhole-doctor", timeout=30)
 
       with subtest("the rest of the provider's file is applied, except its commands"):
           client.succeed("ip -n vpn link show wg0 | grep -q 'mtu 1380'")
@@ -88,17 +88,17 @@ in
           resolv = client.succeed(f"cat /proc/{pid}/root/etc/resolv.conf")
           assert "nameserver ${tunnel.server4}\nsearch corp.test\n" in resolv, resolv
           # The keys are readable by root only.
-          client.succeed("test $(stat -c %a /run/vpn-confinement/vpn/wireguard.conf) = 600")
-          client.succeed("su nobody -s /bin/sh -c 'cat /run/vpn-confinement/vpn/resolv.conf'")
-          client.fail("su nobody -s /bin/sh -c 'cat /run/vpn-confinement/vpn/wireguard.conf'")
+          client.succeed("test $(stat -c %a /run/wyrmhole/vpn/wireguard.conf) = 600")
+          client.succeed("su nobody -s /bin/sh -c 'cat /run/wyrmhole/vpn/resolv.conf'")
+          client.fail("su nobody -s /bin/sh -c 'cat /run/wyrmhole/vpn/wireguard.conf'")
 
       with subtest("a broken provider file stops everything and is named by the doctor"):
           client.succeed("echo 'Colour = red' >> /etc/provider.conf")
           client.fail("systemctl restart wireguard-wg0.service")
-          client.wait_until_succeeds("journalctl -u vpn-confinement-config-file@vpn | grep -q 'wireguard.configFile: line 13: Colour is not a known .Peer. setting'")
+          client.wait_until_succeeds("journalctl -u wyrmhole-config-file@vpn | grep -q 'wireguard.configFile: line 13: Colour is not a known .Peer. setting'")
           client.fail("systemctl is-active app.service")
           report = doctor()
-          assert "vpn-confinement-config-file@vpn is failed" in report["problems"][0]["message"], report
+          assert "wyrmhole-config-file@vpn is failed" in report["problems"][0]["message"], report
           client.succeed("sed -i /Colour/d /etc/provider.conf; systemctl start wireguard-wg0.service app.service")
           client.wait_until_succeeds("${canary}", timeout=60)
     '';

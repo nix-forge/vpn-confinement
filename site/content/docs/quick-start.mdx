@@ -22,16 +22,16 @@ If you run qBittorrent or Transmission, start from the
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11"; # or nixos-unstable
-    vpn-confinement.url = "github:nix-forge/vpn-confinement";
-    vpn-confinement.inputs.nixpkgs.follows = "nixpkgs";
+    wyrmhole.url = "github:nix-forge/wyrmhole";
+    wyrmhole.inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = { nixpkgs, vpn-confinement, ... }: {
+  outputs = { nixpkgs, wyrmhole, ... }: {
     # Use your own host name and system.
     nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
       modules = [
-        vpn-confinement.nixosModules.default
+        wyrmhole.nixosModules.default
         ./configuration.nix
         ./vpn.nix
       ];
@@ -50,9 +50,9 @@ Nix store. Create a file that only root can read, then paste the contents into
 it:
 
 ```bash
-sudo install -d -m 0700 /var/lib/vpn-confinement
-sudo install -m 0600 /dev/null /var/lib/vpn-confinement/vpn.conf
-sudoedit /var/lib/vpn-confinement/vpn.conf
+sudo install -d -m 0700 /var/lib/wyrmhole
+sudo install -m 0600 /dev/null /var/lib/wyrmhole/vpn.conf
+sudoedit /var/lib/wyrmhole/vpn.conf
 ```
 
 If you already use sops-nix or agenix, see
@@ -72,18 +72,18 @@ to the namespace by it.
 
 ```nix tab="Provider file"
 {
-  services.vpnConfinement.namespaces.vpn.wireguard.configFile =
-    "/var/lib/vpn-confinement/vpn.conf";
+  services.wyrmhole.namespaces.vpn.wireguard.configFile =
+    "/var/lib/wyrmhole/vpn.conf";
 }
 ```
 
 ```nix tab="Nix options"
 {
-  services.vpnConfinement.namespaces.vpn = {
+  services.wyrmhole.namespaces.vpn = {
     dns.servers = [ "10.64.0.1" ]; # DNS
     wireguard = {
       # A file with only the PrivateKey value.
-      privateKeyFile = "/var/lib/vpn-confinement/vpn.key";
+      privateKeyFile = "/var/lib/wyrmhole/vpn.key";
       addresses = [ "10.64.0.2/32" ]; # Address
       peer = {
         publicKey = "82mHWUiLcZUtgHut8zeEdb9Phu4AMg3b1vU6uQo2IT4="; # PublicKey
@@ -116,7 +116,7 @@ Nix options, leave them out.
 
 ```bash
 sudo nixos-rebuild switch --flake .#my-host
-sudo vpn-confinement-run vpn curl -sS https://api.ipify.org   # through the VPN
+sudo wyrmhole-run vpn curl -sS https://api.ipify.org   # through the VPN
 curl -sS https://api.ipify.org                                # from the host
 ```
 
@@ -127,7 +127,7 @@ Then ask the doctor, which checks the tunnel, firewall, DNS and services
 without sending any traffic:
 
 ```console
-$ sudo vpn-confinement-doctor
+$ sudo wyrmhole-doctor
 vpn: OK
   wg0; balanced profile; DNS strict; IPv6 disable
   handshakes: 6 s ago

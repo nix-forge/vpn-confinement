@@ -1,59 +1,87 @@
 @import "tailwindcss";
 @import "fumadocs-ui/css/neutral.css";
 @import "fumadocs-ui/css/preset.css";
+@import "../components/wyrm.css";
 
-/* Colors come from the logo: crimson scales, black and the jade eye. */
-/* Jade always means "inside the tunnel". Crimson is for links and stops. */
+/* Four flat colors: mint for the page around the wyrm, ink for the hole it lives in,
+ * red for the wyrm, green for traffic inside the tunnel. */
 @theme {
-  --font-sans: "Archivo Variable", system-ui, sans-serif;
+  --font-sans: "Funnel Sans Variable", system-ui, sans-serif;
+  --font-display: "Funnel Display Variable", system-ui, sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
 
-  --color-tunnel: hsl(158 90% 27%);
-  --color-stop: hsl(355 78% 42%);
+  --color-ink: #10241f;
+  --color-mint: #d8f1e4;
+  --color-mint-text: #3c5a51;
+  --color-leaf: #3ddc9c;
+
+  --color-stage: var(--color-mint);
+  --color-stage-foreground: var(--color-ink);
+  --color-stage-muted: var(--color-mint-text);
+  --color-stage-button: #fff;
+  --color-stage-button-hover: #eefaf4;
+
+  --color-wyrm: #ef4136;
+  --color-wyrm-dark: #c92a2c;
+  --color-hole: var(--color-ink);
+  --color-packet: #0f9d6b;
+  --color-packet-waiting: #6d665c;
+  --color-tunnel-up: #0b7a53;
+  --color-service: var(--color-ink);
+  --color-service-text: #fff;
 
   --color-fd-background: hsl(0 0% 100%);
-  --color-fd-foreground: hsl(350 18% 11%);
-  --color-fd-muted: hsl(345 12% 96%);
-  --color-fd-muted-foreground: hsl(345 7% 37%);
+  --color-fd-foreground: hsl(165 38% 10%);
+  --color-fd-muted: hsl(152 30% 95%);
+  --color-fd-muted-foreground: hsl(162 16% 32%);
   --color-fd-popover: hsl(0 0% 100%);
-  --color-fd-popover-foreground: hsl(350 18% 11%);
-  --color-fd-card: hsl(345 14% 98%);
-  --color-fd-card-foreground: hsl(350 18% 11%);
-  --color-fd-border: hsl(345 10% 88%);
-  --color-fd-primary: hsl(355 78% 42%);
+  --color-fd-popover-foreground: hsl(165 38% 10%);
+  --color-fd-card: hsl(150 40% 97.5%);
+  --color-fd-card-foreground: hsl(165 38% 10%);
+  --color-fd-border: hsl(154 20% 86%);
+  --color-fd-primary: hsl(359 66% 45%);
   --color-fd-primary-foreground: hsl(0 0% 100%);
-  --color-fd-secondary: hsl(345 12% 95%);
-  --color-fd-secondary-foreground: hsl(350 18% 11%);
-  --color-fd-accent: hsl(345 14% 93%);
-  --color-fd-accent-foreground: hsl(350 18% 11%);
-  --color-fd-ring: hsl(355 78% 42%);
+  --color-fd-secondary: hsl(152 30% 94%);
+  --color-fd-secondary-foreground: hsl(165 38% 10%);
+  --color-fd-accent: hsl(152 32% 91%);
+  --color-fd-accent-foreground: hsl(165 38% 10%);
+  --color-fd-ring: hsl(359 66% 45%);
 }
 
 .dark {
-  --color-tunnel: hsl(154 72% 48%);
-  --color-stop: hsl(357 92% 67%);
+  --color-stage: #12332b;
+  --color-stage-foreground: #eefaf4;
+  --color-stage-muted: #aacdbf;
+  --color-stage-button: #1f4a3f;
+  --color-stage-button-hover: #285b4e;
 
-  --color-fd-background: hsl(345 14% 6%);
-  --color-fd-foreground: hsl(345 10% 92%);
-  --color-fd-muted: hsl(345 10% 11%);
-  --color-fd-muted-foreground: hsl(345 6% 68%);
-  --color-fd-popover: hsl(345 12% 9%);
-  --color-fd-popover-foreground: hsl(345 10% 92%);
-  --color-fd-card: hsl(345 12% 9%);
-  --color-fd-card-foreground: hsl(345 10% 92%);
-  --color-fd-border: hsl(345 8% 19%);
-  --color-fd-primary: hsl(357 92% 67%);
-  --color-fd-primary-foreground: hsl(345 30% 7%);
-  --color-fd-secondary: hsl(345 10% 13%);
-  --color-fd-secondary-foreground: hsl(345 10% 92%);
-  --color-fd-accent: hsl(345 10% 16%);
-  --color-fd-accent-foreground: hsl(345 10% 92%);
-  --color-fd-ring: hsl(357 92% 67%);
+  --color-hole: #071713;
+  --color-packet: var(--color-leaf);
+  --color-service: #eefaf4;
+  --color-service-text: var(--color-ink);
+
+  --color-fd-background: hsl(165 42% 7%);
+  --color-fd-foreground: hsl(150 30% 93%);
+  --color-fd-muted: hsl(164 34% 11%);
+  --color-fd-muted-foreground: hsl(156 16% 70%);
+  --color-fd-popover: hsl(165 38% 9%);
+  --color-fd-popover-foreground: hsl(150 30% 93%);
+  --color-fd-card: hsl(165 38% 9.5%);
+  --color-fd-card-foreground: hsl(150 30% 93%);
+  --color-fd-border: hsl(164 26% 18%);
+  --color-fd-primary: hsl(5 96% 71%);
+  --color-fd-primary-foreground: hsl(165 42% 7%);
+  --color-fd-secondary: hsl(164 32% 13%);
+  --color-fd-secondary-foreground: hsl(150 30% 93%);
+  --color-fd-accent: hsl(164 32% 16%);
+  --color-fd-accent-foreground: hsl(150 30% 93%);
+  --color-fd-ring: hsl(5 96% 71%);
 }
 
-@utility font-display {
-  font-stretch: 114%;
-  letter-spacing: -0.02em;
+@utility heading {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -0.025em;
   text-wrap: balance;
 }
 
@@ -63,30 +91,58 @@
   text-underline-offset: 3px;
 }
 
-@utility button {
-  display: inline-flex;
-  align-items: center;
-  border: 1px solid var(--color-fd-border);
-  border-radius: 6px;
-  padding: 0.625rem 1.125rem;
-  font-weight: 600;
+/* The stage loses its green while the tunnel in it is down. */
+.bg-stage {
+  transition: background-color 0.25s;
 
-  &:hover {
-    background: var(--color-fd-accent);
+  &:has([data-tunnel="down"]) {
+    --color-stage: #ebe5db;
+    --color-stage-muted: #5a544b;
+    --color-stage-button-hover: #f8f5f0;
+  }
+
+  .dark &:has([data-tunnel="down"]) {
+    --color-stage: #2d2824;
+    --color-stage-muted: #cbc2b6;
+    --color-stage-button: #494139;
+    --color-stage-button-hover: #574e45;
+    --color-packet-waiting: #b3a899;
+    --color-hole: #120f0d;
   }
 }
 
-@utility button-primary {
-  border-color: transparent;
-  background: var(--color-fd-primary);
-  color: var(--color-fd-primary-foreground);
+/* On the stage, in both themes. */
+@utility button {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 99px;
+  background: var(--color-stage-foreground);
+  padding: 0.7rem 1.4rem;
+  color: var(--color-stage);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms;
 
   &:hover {
     background: color-mix(
       in oklab,
-      var(--color-fd-primary) 88%,
-      var(--color-fd-foreground)
+      var(--color-stage-foreground) 86%,
+      var(--color-stage)
     );
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--color-wyrm-dark);
+    outline-offset: 2px;
+  }
+}
+
+@utility button-plain {
+  background: var(--color-stage-button);
+  color: var(--color-stage-foreground);
+
+  &:hover {
+    background: var(--color-stage-button-hover);
   }
 }
 
@@ -104,8 +160,13 @@ pre {
   padding: 0;
 }
 
+/* Long option names wrap instead of making a phone scroll sideways. */
+.prose :is(p, li, h2, h3, h4) {
+  overflow-wrap: anywhere;
+}
+
 .prose blockquote {
-  border-color: var(--color-stop);
+  border-color: var(--color-fd-primary);
   font-style: normal;
 
   & p::before,
@@ -114,132 +175,47 @@ pre {
   }
 }
 
-.diagram {
-  border: 1px solid var(--color-fd-border);
-  border-radius: 12px;
-  background: var(--color-fd-card);
-  padding: 1rem;
-
-  & svg {
-    display: block;
-    width: 100%;
-    max-width: 34rem;
-    margin: 0.75rem auto;
-  }
-
-  & text {
-    fill: var(--color-fd-foreground);
-    font-size: 15px;
-  }
-
-  & .name {
-    font-weight: 600;
-    text-anchor: middle;
-  }
-
-  & .label {
-    fill: var(--color-fd-muted-foreground);
-    font-size: 14px;
-  }
-
-  & .netns-label {
-    fill: var(--color-tunnel);
-  }
-
-  & .host {
-    fill: var(--color-fd-background);
-    stroke: var(--color-fd-border);
-  }
-
-  & .netns {
-    fill: color-mix(in oklab, var(--color-tunnel) 7%, transparent);
-    stroke: var(--color-tunnel);
-    stroke-dasharray: 5 4;
-  }
-
-  & .node {
-    fill: var(--color-fd-background);
-    stroke: var(--color-fd-muted-foreground);
-  }
-
-  & .confined {
-    stroke: var(--color-tunnel);
-  }
-
-  & .flow {
-    fill: none;
-    stroke: var(--color-fd-muted-foreground);
-    stroke-width: 2.5;
-    stroke-dasharray: 7 6;
-    animation: flow 0.9s linear infinite;
-  }
-
-  & .flow.tunnel {
-    stroke: var(--color-tunnel);
-  }
-
-  & .stop {
-    opacity: 0;
-    stroke: var(--color-stop);
-    stroke-width: 4;
-    stroke-linecap: round;
-  }
-
-  & figcaption {
-    min-height: 3rem;
-    color: var(--color-fd-muted-foreground);
-    font-size: 0.9375rem;
-    line-height: 1.5rem;
-  }
-
-  &[data-tunnel="down"] {
-    & .flow.tunnel {
-      animation: none;
-      opacity: 0.3;
-    }
-
-    & .server {
-      opacity: 0.4;
-    }
-
-    & .stop {
-      opacity: 1;
-    }
-  }
+.prose :is(h2, h3, h4),
+#nd-page > h1 {
+  font-family: var(--font-display);
+  letter-spacing: -0.015em;
 }
 
-.diagram-switch {
-  display: inline-flex;
-  border: 1px solid var(--color-fd-border);
-  border-radius: 8px;
-  background: var(--color-fd-background);
-  padding: 3px;
+.prose th {
+  background: var(--color-fd-muted);
+  color: var(--color-fd-foreground);
+}
 
-  & button {
-    cursor: pointer;
-    border-radius: 5px;
-    padding: 0.375rem 0.875rem;
-    color: var(--color-fd-muted-foreground);
-    font-size: 0.875rem;
+.terminal {
+  overflow-x: auto;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--color-ink);
+  padding: 1.125rem 1.25rem;
+  color: #b3cbc2;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.65;
+  white-space: pre;
+
+  & b {
+    color: #fff;
     font-weight: 600;
   }
 
-  & button[aria-pressed="true"] {
-    background: var(--color-fd-foreground);
-    color: var(--color-fd-background);
+  & em {
+    color: var(--color-leaf);
+    font-style: normal;
+  }
+
+  & strong {
+    color: #ff9185;
+    font-weight: 600;
   }
 }
 
-@keyframes flow {
-  to {
-    stroke-dashoffset: -13;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .diagram .flow {
-    animation: none;
-  }
+.dark .terminal {
+  border-color: var(--color-fd-border);
 }
 
 html {

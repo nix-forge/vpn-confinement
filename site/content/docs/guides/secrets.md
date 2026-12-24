@@ -17,9 +17,9 @@ with a file that contains only the key.
 ## Plain file
 
 ```bash
-sudo install -d -m 0700 /var/lib/vpn-confinement
-sudo install -m 0600 /dev/null /var/lib/vpn-confinement/vpn.conf
-sudoedit /var/lib/vpn-confinement/vpn.conf
+sudo install -d -m 0700 /var/lib/wyrmhole
+sudo install -m 0600 /dev/null /var/lib/wyrmhole/vpn.conf
+sudoedit /var/lib/wyrmhole/vpn.conf
 ```
 
 If `/var/lib` does not survive reboots, use a directory on persistent storage.
@@ -31,7 +31,7 @@ If `/var/lib` does not survive reboots, use a directory on persistent storage.
 {
   sops.secrets."vpn/config" = { };
 
-  services.vpnConfinement.namespaces.vpn.wireguard.configFile =
+  services.wyrmhole.namespaces.vpn.wireguard.configFile =
     config.sops.secrets."vpn/config".path;
 }
 ```
@@ -43,7 +43,7 @@ If `/var/lib` does not survive reboots, use a directory on persistent storage.
 {
   age.secrets.vpn-config.file = ./secrets/vpn-config.age;
 
-  services.vpnConfinement.namespaces.vpn.wireguard.configFile =
+  services.wyrmhole.namespaces.vpn.wireguard.configFile =
     config.age.secrets.vpn-config.path;
 }
 ```
@@ -57,7 +57,7 @@ Update the file, then restart the tunnel and your service:
 
 ```bash
 sudo systemctl restart wireguard-wg0
-sudo vpn-confinement-doctor
+sudo wyrmhole-doctor
 ```
 
 If the file is missing, WireGuard does not start and the confined services stay

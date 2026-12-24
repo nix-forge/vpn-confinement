@@ -19,14 +19,14 @@ or the LAN. To allow that, see [Reach host and LAN services](./host-services.md)
 ## On the host
 
 ```nix
-services.vpnConfinement.namespaces.vpn.publishToLocalhost.tcp = [ 8080 ];
+services.wyrmhole.namespaces.vpn.publishToLocalhost.tcp = [ 8080 ];
 ```
 
 The service must listen on `127.0.0.1` or on every address (`0.0.0.0`), which most
 do. If the port is taken on the host, pick another one there:
 
 ```nix
-services.vpnConfinement.namespaces.vpn.publishToLocalhost.tcp = [
+services.wyrmhole.namespaces.vpn.publishToLocalhost.tcp = [
   { port = 8080; hostPort = 8081; }
 ];
 ```
@@ -40,7 +40,7 @@ ssh -L 8080:localhost:8080 you@your-nixos-host
 ## On your LAN
 
 ```nix
-services.vpnConfinement.namespaces.vpn.publishToLan.tcp = [ 8080 ];
+services.wyrmhole.namespaces.vpn.publishToLan.tcp = [ 8080 ];
 ```
 
 This also opens the port in `networking.firewall`. Only private addresses can
@@ -48,7 +48,7 @@ connect, so the port stays closed to the Internet even if the host has a public
 address. To allow fewer clients, list them:
 
 ```nix
-services.vpnConfinement.namespaces.vpn.publishToLan.allowedCidrs = [ "192.168.1.0/24" ];
+services.wyrmhole.namespaces.vpn.publishToLan.allowedCidrs = [ "192.168.1.0/24" ];
 ```
 
 > **Keep the login on.** Connections reach the service from `127.0.0.1`, both
@@ -62,7 +62,7 @@ The connection is not encrypted. For TLS, use a reverse proxy.
 Other machines can find the page by name if the host announces it over mDNS:
 
 ```nix
-services.vpnConfinement.namespaces.vpn.publishToLan.tcp = [
+services.wyrmhole.namespaces.vpn.publishToLan.tcp = [
   { port = 8080; mdns.name = "qBittorrent on %h"; }
 ];
 
@@ -87,7 +87,7 @@ Publish the port to localhost and let the proxy on the host decide who can
 connect:
 
 ```nix
-services.vpnConfinement.namespaces.vpn.publishToLocalhost.tcp = [ 8080 ];
+services.wyrmhole.namespaces.vpn.publishToLocalhost.tcp = [ 8080 ];
 
 services.nginx = {
   enable = true;
@@ -102,13 +102,13 @@ address, without a proxy between them. The service sees the host's address
 instead of `127.0.0.1`. This is also the way to publish UDP:
 
 ```nix
-services.vpnConfinement.namespaces.vpn.publishToHost = {
+services.wyrmhole.namespaces.vpn.publishToHost = {
   tcp = [ 8080 ];
   udp = [ 5353 ];
 };
 ```
 
-`sudo vpn-confinement-doctor` prints the address as `host link`, and Nix code
+`sudo wyrmhole-doctor` prints the address as `host link`, and Nix code
 can read it from `namespaces.vpn.derived.hostLink.nsAddressIPv4`. The service
 must listen on that address or on `0.0.0.0`. Containers, VMs and the LAN cannot
 use it.

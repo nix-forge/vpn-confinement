@@ -198,9 +198,9 @@ let
   check =
     config:
     let
-      cfg = config.services.vpnConfinement.namespaces;
+      cfg = config.services.wyrmhole.namespaces;
       wgCfg = config.networking.wireguard.interfaces;
-      pinTables = name: tablesOf config.systemd.services."vpn-confinement-endpoint-pinning@${name}";
+      pinTables = name: tablesOf config.systemd.services."wyrmhole-endpoint-pinning@${name}";
     in
     lib.concatMap (
       fixed:
@@ -227,17 +227,17 @@ let
     # Kernels booted with ipv6.disable=1 have no IPv6 sysctls to write.
     ++ lib.optional (
       builtins.match "(.*)-d /proc/sys/net/ipv6(.*)disable_ipv6=1(.*)"
-        config.systemd.services."vpn-confinement-netns@vpnapps".script == null
+        config.systemd.services."wyrmhole-netns@vpnapps".script == null
     ) "the IPv6 sysctls of vpnapps do not check that the kernel has IPv6"
     # m15 keeps its WireGuard socket in the managed namespace m14.
     ++ lib.optional (
-      config.systemd.services."vpn-confinement-endpoint-pinning@m15".serviceConfig.NetworkNamespacePath
-        or null != "/run/netns/m14"
-      || !builtins.elem "vpn-confinement-netns@m14.service" config.systemd.services.wireguard-wg-m15.bindsTo
+      config.systemd.services."wyrmhole-endpoint-pinning@m15".serviceConfig.NetworkNamespacePath or null
+      != "/run/netns/m14"
+      || !builtins.elem "wyrmhole-netns@m14.service" config.systemd.services.wireguard-wg-m15.bindsTo
     ) "m15 does not pin and bind its WireGuard socket in namespace m14"
     # nixpkgs calls the host's namespace "init"; no path has that name.
     ++ lib.optional (
-      config.systemd.services."vpn-confinement-endpoint-pinning@m12".serviceConfig ? NetworkNamespacePath
+      config.systemd.services."wyrmhole-endpoint-pinning@m12".serviceConfig ? NetworkNamespacePath
     ) "m12 does not pin its WireGuard socket in the host's namespace"
     # restrictBind allows exactly the declared ingress ports.
     ++ lib.concatMap (
@@ -276,8 +276,8 @@ in
     map (
       spec:
       let
-        ns = config.services.vpnConfinement.namespaces.${spec.name};
-        netns = config.systemd.services."vpn-confinement-netns@${spec.name}";
+        ns = config.services.wyrmhole.namespaces.${spec.name};
+        netns = config.systemd.services."wyrmhole-netns@${spec.name}";
       in
       {
         inherit (spec)
@@ -296,7 +296,7 @@ in
         # The script names the policy by its place under /etc.
         unitText =
           let
-            etc = "vpn-confinement/${spec.name}/policy.nft";
+            etc = "wyrmhole/${spec.name}/policy.nft";
           in
           map (builtins.replaceStrings [ "/etc/${etc}" ] [ "${config.environment.etc.${etc}.source}" ]) (
             textOf netns

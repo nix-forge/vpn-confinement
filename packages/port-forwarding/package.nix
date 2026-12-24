@@ -1,4 +1,4 @@
-# The program behind portForwarding. modules/vpn-confinement/port-forwarding.nix
+# The program behind portForwarding. modules/wyrmhole/port-forwarding.nix
 # runs it with the settings of one namespace.
 { lib, rustPlatform }:
 let
