@@ -126,15 +126,15 @@ export default function HomePage() {
       <section className={`${band} py-20`}>
         <Heading title="Declare a tunnel, pick your services">
           Point the module at your provider&apos;s WireGuard file, then turn on
-          one option per service. Start from{" "}
-          <Link className="link" href="/docs/recipes/qbittorrent">
-            qBittorrent
+          one option for any systemd service.{" "}
+          <Link className="link" href="/docs/guides/containers">
+            Podman containers
           </Link>{" "}
-          or{" "}
-          <Link className="link" href="/docs/recipes/transmission">
-            Transmission
-          </Link>
-          , or bring your own.
+          and{" "}
+          <Link className="link" href="/docs/guides/run-a-command">
+            single programs
+          </Link>{" "}
+          work too.
         </Heading>
         <div className="mt-10 grid items-start gap-5 lg:grid-cols-2">
           <ServerCodeBlock
