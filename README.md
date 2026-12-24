@@ -10,7 +10,7 @@
 
   <a href="https://nixos.org"><img src="https://img.shields.io/badge/NixOS-26.11%20%7C%20unstable-5277C3?logo=nixos&logoColor=white" alt="NixOS 26.11 and unstable" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/nix-forge/wyrmhole" alt="MIT license" /></a>
-  <a href="https://scorecard.dev/viewer/?uri=github.com/nix-forge/wyrmhole"><img src="https://api.scorecard.dev/projects/github.com/nix-forge/wyrmhole/badge" alt="OpenSSF Scorecard" /></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/nix-forge/wyrmhole"><img src="https://github.com/nix-forge/wyrmhole/actions/workflows/scorecard.yml/badge.svg?branch=main" alt="OpenSSF Scorecard" /></a>
   <a href="https://www.bestpractices.dev/en/projects/14640/passing"><img src="https://www.bestpractices.dev/projects/14640/badge" alt="OpenSSF Best Practices" /></a>
   <a href="https://www.bestpractices.dev/en/projects/14640/baseline-2"><img src="https://www.bestpractices.dev/projects/14640/baseline" alt="OpenSSF Baseline" /></a>
 </div>
