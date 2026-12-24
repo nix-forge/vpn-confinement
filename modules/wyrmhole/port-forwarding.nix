@@ -11,7 +11,7 @@
 }:
 let
   inherit (lib) getExe getExe' nameValuePair;
-  cfg = config.services.vpnConfinement;
+  cfg = config.services.wyrmhole;
   names = import ./names.nix { inherit lib; };
   sandbox = import ./sandbox.nix {
     inherit lib pkgs;
@@ -32,7 +32,7 @@ let
 
   settings =
     name: ns:
-    pkgs.writers.writeJSON "vpn-confinement-${name}-port-forwarding.json" {
+    pkgs.writers.writeJSON "wyrmhole-${name}-port-forwarding.json" {
       inherit (ns.portForwarding) gateway;
       inherit nft;
       table = names.namespaceTable;
@@ -56,7 +56,7 @@ let
       wireguard = "${names.wireguardUnit ns}.service";
     in
     {
-      description = "Keep the forwarded port of VPN confinement namespace ${name}";
+      description = "Keep the forwarded port of Wyrmhole namespace ${name}";
       # The namespace as well, so that its reload is over before the one here.
       after = [
         "${names.netnsUnit name}.service"
@@ -119,7 +119,7 @@ let
   # this unit starts, as when the port changed while the forwarding unit was
   # down. So the file stays until its message has been read.
   changedPath = name: {
-    description = "Watch the forwarded port of VPN confinement namespace ${name}";
+    description = "Watch the forwarded port of Wyrmhole namespace ${name}";
     after = [ "${names.portForwardingUnit name}.service" ];
     bindsTo = [ "${names.portForwardingUnit name}.service" ];
     wantedBy = [ "${names.portForwardingUnit name}.service" ];
@@ -130,7 +130,7 @@ let
     pathConfig.PathExists = (names.portForwardingOutputs name).changed;
   };
   changedService = name: {
-    description = "Restart the services that use the forwarded port of VPN confinement namespace ${name}";
+    description = "Restart the services that use the forwarded port of Wyrmhole namespace ${name}";
     serviceConfig = {
       Type = "oneshot";
       ExecStartPre = "${getExe' pkgs.coreutils "rm"} -f ${(names.portForwardingOutputs name).changed}";

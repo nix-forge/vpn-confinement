@@ -17,7 +17,7 @@ port on the namespace's loopback. For example, Prowlarr in the namespace can
 send indexers to Sonarr on the host:
 
 ```nix
-services.vpnConfinement.namespaces.vpn = {
+services.wyrmhole.namespaces.vpn = {
   publishToLocalhost.tcp = [ 9696 ]; # the host reaches Prowlarr
   connectToHost.tcp = [ 8989 ]; # Prowlarr reaches Sonarr
 };
@@ -40,7 +40,7 @@ cannot also be a published or `ingress.fromTunnel` TCP port. Ports 53 and 853 ar
 database server at `192.168.1.20` appears at `127.0.0.1:5432` in the namespace:
 
 ```nix
-services.vpnConfinement.namespaces.vpn.connectToLan.tcp = [
+services.wyrmhole.namespaces.vpn.connectToLan.tcp = [
   { address = "192.168.1.20"; port = 5432; }
 ];
 ```

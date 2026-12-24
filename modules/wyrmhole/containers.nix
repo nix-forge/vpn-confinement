@@ -17,7 +17,7 @@ let
     mkOption
     types
     ;
-  cfg = config.services.vpnConfinement;
+  cfg = config.services.wyrmhole;
   names = import ./names.nix { inherit lib; };
   vpnTypes = import ./types.nix { inherit lib; };
   sandbox = import ./sandbox.nix {
@@ -35,11 +35,11 @@ let
     in
     {
       options.vpn = {
-        enable = mkEnableOption "running this container in a VPN confinement namespace (Podman only)";
+        enable = mkEnableOption "running this container in a Wyrmhole namespace (Podman only)";
         namespace = mkOption {
           type = types.nullOr vpnTypes.namespaceName;
           default = cfg.defaultNamespace;
-          defaultText = literalExpression "config.services.vpnConfinement.defaultNamespace";
+          defaultText = literalExpression "config.services.wyrmhole.defaultNamespace";
           description = "Confinement namespace of this container.";
         };
       };

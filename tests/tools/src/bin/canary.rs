@@ -5,7 +5,7 @@ use std::net::{Ipv6Addr, TcpListener, TcpStream, UdpSocket};
 use std::thread;
 use std::time::Duration;
 
-use vpn_confinement_test_tools::{ECHO_PORT, HTTP_BODY, HTTP_PORT};
+use wyrmhole_test_tools::{ECHO_PORT, HTTP_BODY, HTTP_PORT};
 
 fn echo(socket: &UdpSocket) -> io::Result<()> {
     let mut data = [0; 4096];

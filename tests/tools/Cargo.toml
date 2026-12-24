@@ -1,8 +1,8 @@
 [package]
-name = "vpn-confinement-test-tools"
+name = "wyrmhole-test-tools"
 version = "0.0.0"
 edition = "2024"
-description = "Workloads and checks for the vpn-confinement tests"
+description = "Workloads and checks for the Wyrmhole tests"
 license = "MIT"
 publish = false
 

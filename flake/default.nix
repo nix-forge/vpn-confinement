@@ -8,6 +8,6 @@
 
   flake.nixosModules = {
     default = ../modules;
-    vpn-confinement = ../modules;
+    wyrmhole = ../modules;
   };
 }

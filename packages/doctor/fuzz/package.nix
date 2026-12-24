@@ -3,7 +3,7 @@
 # compiler, and safe Rust gains little from the sanitizers that need nightly.
 { lib, rustPlatform }:
 rustPlatform.buildRustPackage {
-  pname = "vpn-confinement-doctor-fuzz";
+  pname = "wyrmhole-doctor-fuzz";
   version = "0";
 
   src = lib.fileset.toSource {
@@ -37,7 +37,7 @@ rustPlatform.buildRustPackage {
   __structuredAttrs = true;
 
   meta = {
-    description = "Fuzz how vpn-confinement-doctor reads the output of system tools";
+    description = "Fuzz how wyrmhole-doctor reads the output of system tools";
     license = lib.licenses.mit;
     mainProgram = "inspect";
     platforms = lib.platforms.linux;

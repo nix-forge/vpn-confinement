@@ -9,7 +9,7 @@
   ...
 }:
 let
-  cfg = config.services.vpnConfinement;
+  cfg = config.services.wyrmhole;
   names = import ./names.nix { inherit lib; };
   sandbox = import ./sandbox.nix {
     inherit lib pkgs;
@@ -43,7 +43,7 @@ let
         port:
         connect "host" name ns port "127.0.0.1" port
         // {
-          description = "host TCP port ${toString port} for VPN confinement namespace ${name}";
+          description = "host TCP port ${toString port} for Wyrmhole namespace ${name}";
         }
       ) (lib.unique ns.connectToHost.tcp)
     )
@@ -54,7 +54,7 @@ let
         entry:
         connect "lan" name ns entry.localPort entry.address entry.port
         // {
-          description = "TCP port ${toString entry.port} of ${entry.address} for VPN confinement namespace ${name}";
+          description = "TCP port ${toString entry.port} of ${entry.address} for Wyrmhole namespace ${name}";
         }
       ) (lib.unique ns.connectToLan.tcp)
     )
@@ -72,7 +72,7 @@ let
             inherit (entry) port;
             address = "127.0.0.1";
             unit = names.proxyUnit "publish-${to}" name entry.hostPort;
-            description = "TCP port ${toString entry.port} of VPN confinement namespace ${name} on ${to} port ${hostPort}";
+            description = "TCP port ${toString entry.port} of Wyrmhole namespace ${name} on ${to} port ${hostPort}";
             socket = socket hostPort // {
               BindIPv6Only = "ipv6-only";
             };
@@ -161,7 +161,7 @@ in
     services.avahi.extraServiceFiles = lib.listToAttrs (
       map (
         entry:
-        lib.nameValuePair "vpn-confinement-${toString entry.hostPort}" ''
+        lib.nameValuePair "wyrmhole-${toString entry.hostPort}" ''
           <?xml version="1.0" standalone="no"?>
           <!DOCTYPE service-group SYSTEM "avahi-service.dtd">
           <service-group>

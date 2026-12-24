@@ -32,7 +32,7 @@ let
   namespaces = lib.mapAttrs (
     name: case:
     {
-      anchor = "services.vpnConfinement.namespaces.${name}";
+      anchor = "services.wyrmhole.namespaces.${name}";
       module = mkNamespace {
         inherit name;
         # Interface names are limited to 15 characters.
@@ -271,7 +271,7 @@ let
       # The module's sandbox entries must survive in the final value.
       sandbox-forced = {
         service.serviceConfig.InaccessiblePaths = lib.mkForce [ ];
-        expect = [ "drops vpn-confinement sandbox entries" ];
+        expect = [ "drops wyrmhole sandbox entries" ];
       };
       sandbox-added.service.serviceConfig.InaccessiblePaths = [ "-/srv" ];
       # The effective RestrictAddressFamilies is audited, not the vpn option.
@@ -541,7 +541,7 @@ in
     check =
       config:
       let
-        legacy = config.services.vpnConfinement.namespaces.legacy-ingress;
+        legacy = config.services.wyrmhole.namespaces.legacy-ingress;
         units = config.systemd.services;
       in
       lib.optional (
@@ -576,22 +576,22 @@ in
         lib.optional
           (
             let
-              socket = config.systemd.sockets."vpn-confinement-connect-host@connect-9000".socketConfig;
-              proxy = units."vpn-confinement-connect-host@connect-9000".serviceConfig;
+              socket = config.systemd.sockets."wyrmhole-connect-host@connect-9000".socketConfig;
+              proxy = units."wyrmhole-connect-host@connect-9000".serviceConfig;
             in
             socket.ListenStream != "127.0.0.1:9000"
             || socket.NetworkNamespacePath != "/run/netns/connect"
             || proxy.IPAddressDeny != "any"
             || proxy ? NetworkNamespacePath
-            || !lib.hasPrefix "vpnc-proxy-" proxy.User
-            || proxy.User == units."vpn-confinement-connect-host@connect-9001".serviceConfig.User
+            || !lib.hasPrefix "wyrm-proxy-" proxy.User
+            || proxy.User == units."wyrmhole-connect-host@connect-9001".serviceConfig.User
             || proxy.TemporaryFileSystem != [ "/run:ro" ]
             || builtins.elem "-/run/dbus" proxy.BindReadOnlyPaths
           )
           "connectToHost does not listen on 127.0.0.1:9000 in the namespace, or its proxy is not localhost-only, sandboxed and on its own user"
       ++ lib.optional (
         let
-          lan = port: units."vpn-confinement-connect-lan@connect-lan-${port}".serviceConfig;
+          lan = port: units."wyrmhole-connect-lan@connect-lan-${port}".serviceConfig;
         in
         !lib.hasSuffix " 192.168.1.20:5432" (lan "5432").ExecStart
         || !lib.hasSuffix " [fd00::20]:443" (lan "9443").ExecStart
@@ -716,7 +716,7 @@ in
         };
         sandbox-forced-balanced = {
           service.serviceConfig.InaccessiblePaths = lib.mkForce [ ];
-          warn = [ "drops vpn-confinement sandbox entries" ];
+          warn = [ "drops wyrmhole sandbox entries" ];
         };
         private-run-forced = {
           service = {
@@ -1205,7 +1205,7 @@ in
   # Global checks need one evaluation each: their messages name no unit.
   disabled-service = {
     modules = [
-      { services.vpnConfinement.enable = lib.mkForce false; }
+      { services.wyrmhole.enable = lib.mkForce false; }
       (mkService "probe" { })
     ];
     cases.refused = {
@@ -1216,7 +1216,7 @@ in
 
   disabled-socket = {
     modules = [
-      { services.vpnConfinement.enable = lib.mkForce false; }
+      { services.wyrmhole.enable = lib.mkForce false; }
       {
         systemd.sockets.probe = hostSocket // {
           vpn.enable = true;
@@ -1255,7 +1255,7 @@ in
         name = "first";
         interface = "wg0";
       })
-      { services.vpnConfinement.namespaces.second.dns.servers = [ "10.64.0.1" ]; }
+      { services.wyrmhole.namespaces.second.dns.servers = [ "10.64.0.1" ]; }
     ];
     cases.shared = {
       anchor = "";
@@ -1267,7 +1267,7 @@ in
   hostname-shorthand = {
     modules = [
       {
-        services.vpnConfinement.namespaces.vpnapps = {
+        services.wyrmhole.namespaces.vpnapps = {
           dns.servers = [ "10.64.0.1" ];
           wireguard = {
             interface = "wg-short";
@@ -1290,7 +1290,7 @@ in
       ) "the peer shorthand does not refresh a hostname endpoint";
     # Hostname endpoints are acknowledged: no warning.
     cases.shorthand = {
-      anchor = "services.vpnConfinement.namespaces.vpnapps";
+      anchor = "services.wyrmhole.namespaces.vpnapps";
       noWarn = [ "" ];
     };
   };
@@ -1298,7 +1298,7 @@ in
   # The provider's file alone is a complete tunnel, without warnings.
   config-file = {
     modules = [
-      { services.vpnConfinement.namespaces.vpnapps.wireguard.configFile = "/run/keys/provider.conf"; }
+      { services.wyrmhole.namespaces.vpnapps.wireguard.configFile = "/run/keys/provider.conf"; }
       (mkService "probe" { })
     ];
     check =
@@ -1310,8 +1310,7 @@ in
         config.networking.wireguard.interfaces != { }
       ) "configFile also defines a networking.wireguard interface"
       ++ lib.optional (
-        !lib.elem "vpn-confinement-config-file@vpnapps.service"
-          services."vpn-confinement-netns@vpnapps".bindsTo
+        !lib.elem "wyrmhole-config-file@vpnapps.service" services."wyrmhole-netns@vpnapps".bindsTo
       ) "the firewall loads before the resolvers it includes are written"
       ++ lib.optional (lib.elem "network-online.target" services.wireguard-wg0.after) "the tunnel waits for the network"
       # As for a tunnel that nixpkgs defines.
@@ -1319,7 +1318,7 @@ in
         !lib.elem "wireguard-wg0.target" services.probe.after || !config.systemd.targets ? wireguard-wg0
       ) "a confined service is not ordered after the target of its tunnel";
     cases.alone = {
-      anchor = "services.vpnConfinement.namespaces.vpnapps";
+      anchor = "services.wyrmhole.namespaces.vpnapps";
       noWarn = [ "" ];
     };
   };
@@ -1362,7 +1361,7 @@ in
           namespace = "plain";
           forwardedPortVariable = "PORT";
         };
-        expect = [ "needs services.vpnConfinement.namespaces.plain.portForwarding.enable" ];
+        expect = [ "needs services.wyrmhole.namespaces.plain.portForwarding.enable" ];
       };
       port-bind = {
         service.vpn = {
@@ -1407,7 +1406,7 @@ in
           interface = "wg-assured";
           ns.servicePolicy = "enforced";
         })
-        { services.vpnConfinement.defaultNamespace = "vpnapps"; }
+        { services.wyrmhole.defaultNamespace = "vpnapps"; }
         (container {
           free.ports = [ "8081:80" ];
           app = {
@@ -1444,7 +1443,7 @@ in
           };
           networked = {
             settings.networks = [ "bridge" ];
-            expect = [ "networks is set by vpn-confinement" ];
+            expect = [ "networks is set by wyrmhole" ];
           };
           privileged = {
             settings.privileged = true;
@@ -1487,7 +1486,7 @@ in
           };
           resolver = {
             settings.volumes = [ "/etc/hosts:/etc/hosts" ];
-            expect = [ "must keep the /etc/hosts that vpn-confinement mounts" ];
+            expect = [ "must keep the /etc/hosts that wyrmhole mounts" ];
           };
           resolverless = {
             settings.volumes = lib.mkForce [ ];
@@ -1574,7 +1573,7 @@ in
       { services.avahi.enable = true; }
     ];
     cases.silent = {
-      anchor = "services.vpnConfinement.namespaces.vpnapps";
+      anchor = "services.wyrmhole.namespaces.vpnapps";
       expect = [ "in services.avahi.settings.publish, disable-publishing = false" ];
     };
   };
@@ -1657,7 +1656,7 @@ in
   missing-interface = {
     modules = [
       {
-        services.vpnConfinement.namespaces.vpnapps = {
+        services.wyrmhole.namespaces.vpnapps = {
           enable = true;
           wireguard.interface = "wg-missing";
           dns.servers = [ "10.64.0.1" ];
@@ -1671,4 +1670,45 @@ in
       expect = [ "wg-missing" ];
     };
   };
+
+  # Configurations from before the project was called Wyrmhole.
+  old-option-names =
+    let
+      new = mkNamespace {
+        name = "old";
+        interface = "wg-old";
+      };
+    in
+    {
+      modules = [
+        {
+          services.vpnConfinement = {
+            defaultNamespace = "old";
+            inherit (new.services.wyrmhole) namespaces;
+          };
+          inherit (new) networking;
+        }
+        {
+          systemd.services.client = {
+            vpn.enable = true;
+            serviceConfig = {
+              DynamicUser = true;
+              ExecStart = "${bin "sleep"} infinity";
+            };
+          };
+        }
+      ];
+      cases.renamed = {
+        anchor = "services.vpnConfinement";
+        warn = [
+          "renamed to `services.wyrmhole.namespaces'"
+          "renamed to `services.wyrmhole.defaultNamespace'"
+        ];
+      };
+      check =
+        config:
+        lib.optional (
+          config.systemd.services.client.serviceConfig.NetworkNamespacePath or null != names.netnsPath "old"
+        ) "the service is not in the namespace that the old options declare";
+    };
 }

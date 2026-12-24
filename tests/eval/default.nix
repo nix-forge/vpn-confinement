@@ -39,7 +39,7 @@ let
       wg ? { },
     }:
     {
-      services.vpnConfinement.namespaces.${name} = lib.recursiveUpdate {
+      services.wyrmhole.namespaces.${name} = lib.recursiveUpdate {
         enable = true;
         wireguard.interface = interface;
         dns.servers = [ "10.64.0.1" ];
@@ -79,7 +79,7 @@ let
       fsType = "tmpfs";
     };
     system.stateVersion = "26.05";
-    services.vpnConfinement.enable = true;
+    services.wyrmhole.enable = true;
   };
 
   evalConfig =
@@ -188,7 +188,7 @@ let
   # two together: a provider file next to the policy matrix, rendered below.
   fromFile = {
     name = "from-file";
-    module.services.vpnConfinement.namespaces.from-file = {
+    module.services.wyrmhole.namespaces.from-file = {
       wireguard = {
         interface = "wg-file";
         configFile = "/run/keys/provider.conf";
@@ -200,8 +200,8 @@ let
   results =
     import ./pure.nix {
       inherit lib;
-      audit = import (module + "/vpn-confinement/service-audit.nix") { inherit lib; };
-      types = import (module + "/vpn-confinement/types.nix") { inherit lib; };
+      audit = import (module + "/wyrmhole/service-audit.nix") { inherit lib; };
+      types = import (module + "/wyrmhole/types.nix") { inherit lib; };
     }
     ++ lib.flatten (
       mapAttrsToList runBatch (
@@ -214,20 +214,19 @@ let
       )
     );
 
-  policyManifest = pkgs.writers.writeJSON "vpn-confinement-policy-matrix.json" (
+  policyManifest = pkgs.writers.writeJSON "wyrmhole-policy-matrix.json" (
     policy.manifest policyConfig
   );
-  failures = pkgs.writeText "vpn-confinement-eval-failures" (
+  failures = pkgs.writeText "wyrmhole-eval-failures" (
     lib.concatLines (map (failure: "FAIL: ${failure}") results)
   );
   tools = pkgs.callPackage ../tools/package.nix { };
 
-  doctor =
-    lib.findFirst (package: lib.getName package == "vpn-confinement-doctor")
-      (throw "The enabled module must install vpn-confinement-doctor")
-      policyConfig.environment.systemPackages;
+  doctor = lib.findFirst (
+    package: lib.getName package == "wyrmhole-doctor"
+  ) (throw "The enabled module must install wyrmhole-doctor") policyConfig.environment.systemPackages;
 
-  names = import (module + "/vpn-confinement/names.nix") { inherit lib; };
+  names = import (module + "/wyrmhole/names.nix") { inherit lib; };
   render =
     policyConfig.systemd.services.${names.configFileUnit fromFile.name}.serviceConfig.ExecStart;
   policyFile = policyConfig.environment.etc.${names.policyFile fromFile.name}.source;
@@ -241,7 +240,7 @@ let
     Endpoint = [2001:db8::1]:51820
   '';
 in
-pkgs.runCommand "vpn-confinement-eval"
+pkgs.runCommand "wyrmhole-eval"
   {
     nativeBuildInputs = [
       pkgs.nftables
@@ -270,7 +269,7 @@ pkgs.runCommand "vpn-confinement-eval"
     # Only the runtime directory moves, since nothing may write to /run here.
     mkdir -p credentials run/${fromFile.name}
     cp ${providerFile} credentials/config
-    moved() { sed "s|/run/vpn-confinement|$PWD/run|g" "$1" > "$2"; }
+    moved() { sed "s|/run/wyrmhole|$PWD/run|g" "$1" > "$2"; }
     read -r program command settings <<< ${lib.escapeShellArg render}
     moved "$settings" settings.json
     CREDENTIALS_DIRECTORY=$PWD/credentials "$program" "$command" settings.json || status=1

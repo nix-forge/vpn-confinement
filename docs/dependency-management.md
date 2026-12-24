@@ -1,7 +1,7 @@
 # Dependency management policy
 
 This policy covers Nix inputs, Rust crates, the Bun documentation toolchain, source
-references, GitHub Actions, and test tooling in `vpn-confinement`.
+references, GitHub Actions, and test tooling in Wyrmhole.
 
 ## Inventory and provenance
 

@@ -11,14 +11,14 @@ Give each namespace its own WireGuard interface name, and tell every service
 which one to use:
 
 ```nix
-services.vpnConfinement.namespaces = {
+services.wyrmhole.namespaces = {
   downloads.wireguard = {
     interface = "wg-downloads";
-    configFile = "/var/lib/vpn-confinement/downloads.conf";
+    configFile = "/var/lib/wyrmhole/downloads.conf";
   };
   scraping.wireguard = {
     interface = "wg-scraping";
-    configFile = "/var/lib/vpn-confinement/scraping.conf";
+    configFile = "/var/lib/wyrmhole/scraping.conf";
   };
 };
 
@@ -33,7 +33,7 @@ systemd.services.my-scraper.vpn = {
 ```
 
 With a single namespace you can leave `vpn.namespace` out. With several, set it
-on every unit, or choose a default with `services.vpnConfinement.defaultNamespace`.
+on every unit, or choose a default with `services.wyrmhole.defaultNamespace`.
 
 ## Several peers on one tunnel
 
@@ -42,13 +42,13 @@ covers one peer. For more, leave it out and define the interface with the
 regular NixOS options:
 
 ```nix
-services.vpnConfinement.namespaces.vpn = {
+services.wyrmhole.namespaces.vpn = {
   dns.servers = [ "10.64.0.1" ];
   wireguard.interface = "wg0";
 };
 
 networking.wireguard.interfaces.wg0 = {
-  privateKeyFile = "/var/lib/vpn-confinement/vpn.key";
+  privateKeyFile = "/var/lib/wyrmhole/vpn.key";
   ips = [ "10.64.0.2/32" ];
   peers = [
     {

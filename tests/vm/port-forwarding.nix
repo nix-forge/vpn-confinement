@@ -6,7 +6,7 @@ let
   inherit (common) tunnel;
 in
 {
-  name = "vpn-confinement-port-forwarding";
+  name = "wyrmhole-port-forwarding";
 
   nodes.provider = { pkgs, ... }: {
     imports = [ ./provider.nix ];
@@ -36,7 +36,7 @@ in
       };
       systemPackages = [ pkgs.nftables ];
     };
-    services.vpnConfinement.namespaces.torrents = {
+    services.wyrmhole.namespaces.torrents = {
       wireguard.configFile = lib.mkForce "/etc/provider.conf";
       # Under an allow list, only the rule for the gateway lets NAT-PMP out.
       egress = {
@@ -65,15 +65,16 @@ in
         script = ''echo "port is ''${PORT-unknown}"'';
       };
     };
-    specialisation.policy.configuration.services.vpnConfinement.namespaces.torrents.egress.allowedTcpPorts =
-      [ 8443 ];
+    specialisation.policy.configuration.services.wyrmhole.namespaces.torrents.egress.allowedTcpPorts = [
+      8443
+    ];
   };
 
   testScript = ''
     import json
 
     def doctor():
-        return json.loads(client.succeed("vpn-confinement-doctor --json || true"))[0]
+        return json.loads(client.succeed("wyrmhole-doctor --json || true"))[0]
 
     def grant(port):
         provider.succeed(f"echo {port} > /run/port.new && mv /run/port.new /run/port")
@@ -87,7 +88,7 @@ in
     def invocation(unit):
         return client.succeed(f"systemctl show -p InvocationID --value {unit}").strip()
 
-    forwarding = "vpn-confinement-port-forwarding@torrents"
+    forwarding = "wyrmhole-port-forwarding@torrents"
 
     start_all()
     provider.wait_for_unit("natpmp.service")
@@ -104,7 +105,7 @@ in
         grant(53186)
         client.wait_until_succeeds("journalctl -u told | grep -q 'port is 53186'", timeout=60)
         listening(53186)
-        client.wait_until_succeeds("vpn-confinement-doctor | grep -q 'port 53186'", timeout=30)
+        client.wait_until_succeeds("wyrmhole-doctor | grep -q 'port 53186'", timeout=30)
         report = doctor()
         assert not report["problems"] and report["firewall"] == "match", report
         provider.fail("nc -z -w 3 ${tunnel.a4} 53187")
@@ -118,7 +119,7 @@ in
     with subtest("a new firewall policy keeps the port, and a restart keeps the services"):
         before = invocation("qbittorrent"), invocation(forwarding)
         client.succeed("/run/current-system/specialisation/policy/bin/switch-to-configuration test")
-        assert "8443" in client.succeed("ip netns exec torrents nft list chain inet vpnc output")
+        assert "8443" in client.succeed("ip netns exec torrents nft list chain inet wyrmhole output")
         assert (invocation("qbittorrent"), invocation(forwarding)) == before
         provider.succeed("nc -z -w 3 ${tunnel.a4} 53186")
         client.succeed(f"systemctl restart {forwarding}")
@@ -148,12 +149,12 @@ in
 
     with subtest("the port closes when the lease ends"):
         provider.succeed("systemctl stop natpmp")
-        client.wait_until_succeeds("(vpn-confinement-doctor --json || true) | grep -q '\"forwardedPort\": null'", timeout=90)
+        client.wait_until_succeeds("(wyrmhole-doctor --json || true) | grep -q '\"forwardedPort\": null'", timeout=90)
         client.succeed("systemctl is-active qbittorrent")
 
     with subtest("services without a port follow a restart that brings one"):
         client.succeed(f"systemctl restart {forwarding}")
-        client.succeed("grep 'no port' /run/vpn-confinement-port/torrents/*")
+        client.succeed("grep 'no port' /run/wyrmhole-port/torrents/*")
         provider.succeed("systemctl start natpmp")
         grant(40300)
         client.succeed(f"systemctl restart {forwarding}")
@@ -162,11 +163,11 @@ in
 
     with subtest("a tunnel restart brings the port back"):
         grant(53186)
-        restarts = invocation("vpn-confinement-port-changed@torrents")
+        restarts = invocation("wyrmhole-port-changed@torrents")
         client.succeed("systemctl restart wireguard-wg-torrents.service")
         client.wait_for_unit("qbittorrent.service", timeout=60)
         listening(53186)
         # They started with the port. A second start right away can make them hang.
-        assert invocation("vpn-confinement-port-changed@torrents") == restarts
+        assert invocation("wyrmhole-port-changed@torrents") == restarts
   '';
 }

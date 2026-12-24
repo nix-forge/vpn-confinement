@@ -15,4 +15,5 @@ target
 site/options.json
 site/content/docs/project/*.md
 site/content/docs/reference/options.md
-site/public/logo.png
+site/public/icon.svg
+site/public/wyrm.svg

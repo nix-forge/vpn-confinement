@@ -4,7 +4,7 @@
 //! The port is an element of an nftables set that expires with the lease. If
 //! this program or the provider stops, the port closes by itself.
 //!
-//! usage: vpn-confinement-port-forwarding SETTINGS
+//! usage: wyrmhole-port-forwarding SETTINGS
 
 mod natpmp;
 
@@ -191,7 +191,7 @@ fn serve(settings: &Settings) -> Result<()> {
 fn run() -> Result<()> {
     let path = env::args_os()
         .nth(1)
-        .ok_or("usage: vpn-confinement-port-forwarding SETTINGS")?;
+        .ok_or("usage: wyrmhole-port-forwarding SETTINGS")?;
     let settings: Settings = serde_json::from_str(&fs::read_to_string(path)?)?;
     serve(&settings)
 }

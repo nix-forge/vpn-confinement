@@ -78,7 +78,7 @@ For a service that talks to a few known servers, you can also limit where it
 may connect:
 
 ```nix
-services.vpnConfinement.namespaces.vpn.egress = {
+services.wyrmhole.namespaces.vpn.egress = {
   mode = "allowList";
   allowedCidrs = [ "203.0.113.10/32" ];
   allowedTcpPorts = [ 443 ];

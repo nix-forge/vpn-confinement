@@ -16,7 +16,7 @@ _: {
       };
 
       optionPrefixes = [
-        "services.vpnConfinement"
+        "services.wyrmhole"
         "systemd.services.<name>.vpn"
         "systemd.sockets.<name>.vpn"
         "virtualisation.oci-containers.containers.<name>.vpn"
@@ -28,7 +28,7 @@ _: {
         declaration:
         let
           declarationString = toString declaration;
-          localPathMatch = builtins.match ".*(modules/vpn-confinement/.*\\.nix)" declarationString;
+          localPathMatch = builtins.match ".*(modules/wyrmhole/.*\\.nix)" declarationString;
         in
         if localPathMatch == null then
           declarationString
@@ -51,7 +51,7 @@ _: {
         inherit transformOptions;
       };
 
-      repoBlobBase = "https://github.com/nix-forge/vpn-confinement/blob/main";
+      repoBlobBase = "https://github.com/nix-forge/wyrmhole/blob/main";
     in
     {
       packages = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

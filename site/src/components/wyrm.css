@@ -1,0 +1,202 @@
+/* The mascot. Every state follows data-tunnel="up" or "down" on a parent. */
+.wyrm-body,
+.wyrm-belly {
+  fill: none;
+  stroke: var(--color-wyrm);
+  stroke-width: 150;
+}
+
+.wyrm-belly {
+  stroke: var(--color-wyrm-dark);
+  stroke-width: 53;
+}
+
+.wyrm-red {
+  fill: var(--color-wyrm);
+}
+
+.wyrm-dark,
+.wyrm-lid {
+  fill: var(--color-wyrm-dark);
+}
+
+.wyrm-throat {
+  fill: #5c0f1c;
+}
+
+.wyrm-white {
+  fill: #fff;
+}
+
+.wyrm-ink {
+  fill: var(--color-ink);
+}
+
+.wyrm-horn {
+  fill: #ffe3b3;
+}
+
+.wyrm-horn-far {
+  fill: #e2b877;
+}
+
+.wyrm-hole {
+  fill: var(--color-hole);
+}
+
+.wyrm-jaw {
+  transform-origin: 838px 283.5px;
+}
+
+.wyrm-lid,
+.wyrm-pupil {
+  transition: transform 0.18s;
+}
+
+.wyrm-packet {
+  fill: var(--color-packet);
+  offset-rotate: 0deg;
+  offset-distance: calc(16% + var(--n) * 33%);
+}
+
+.tunnel-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  border-radius: 99px;
+  background: var(--color-tunnel-up);
+  padding: 0.4rem 1rem 0.4rem 0.75rem;
+  color: #fff;
+  font: 600 1.05rem/1.4 var(--font-display);
+
+  & svg {
+    width: 1.1em;
+    fill: none;
+    stroke: currentcolor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 3;
+  }
+
+  [data-tunnel="down"] > & {
+    background: var(--color-wyrm-dark);
+  }
+}
+
+.wyrm-tail {
+  transform-origin: 1236px 610px;
+}
+
+.wyrm-service {
+  fill: var(--color-service);
+
+  & + text {
+    fill: var(--color-service-text);
+    font: 600 20px var(--font-display);
+    text-anchor: middle;
+  }
+}
+
+[data-tunnel="up"] {
+  & .wyrm-jaw {
+    transform: rotate(-27deg);
+  }
+}
+
+[data-tunnel="down"] {
+  & .wyrm-lid {
+    transform: translateY(40px);
+  }
+
+  & .wyrm-pupil {
+    transform: translate(-10px, 12px) !important;
+  }
+
+  & .wyrm-tail {
+    translate: 0 190px;
+  }
+
+  & .wyrm-packet {
+    fill: var(--color-stage);
+    stroke: var(--color-packet-waiting);
+    stroke-width: 5;
+    offset-distance: calc(13% + var(--n) * 10.5%);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .wyrm-jaw {
+    transition: transform 0.16s cubic-bezier(0.4, 0, 0.8, 0.3);
+  }
+
+  .wyrm-tail {
+    transition: translate 0.2s;
+  }
+
+  [data-tunnel="up"] {
+    & .wyrm-lid {
+      animation: wyrm-blink 5.4s infinite;
+    }
+
+    & .wyrm-tail {
+      animation: wyrm-wag 1.2s ease-in-out infinite alternate;
+    }
+
+    & .wyrm-jaw {
+      animation: wyrm-bite 1.2s linear infinite;
+    }
+
+    & .wyrm-packet {
+      animation: wyrm-packet 3.6s calc(var(--n) * -1.2s) linear infinite;
+    }
+  }
+}
+
+@keyframes wyrm-blink {
+  0%,
+  95.5%,
+  100% {
+    transform: none;
+  }
+  97.5% {
+    transform: translateY(86px);
+  }
+}
+
+@keyframes wyrm-wag {
+  from {
+    transform: rotate(-7deg);
+  }
+  to {
+    transform: rotate(9deg);
+  }
+}
+
+/* A packet is snatched up at the end, gets smaller on its way into the throat,
+ * and is gone at the bite. One of the three arrives every 1.2 s. */
+@keyframes wyrm-packet {
+  from {
+    offset-distance: 0%;
+  }
+  67% {
+    offset-distance: 46%;
+  }
+  88% {
+    transform: none;
+  }
+  to {
+    offset-distance: 100%;
+    transform: scale(0.3);
+  }
+}
+
+@keyframes wyrm-bite {
+  0%,
+  100% {
+    transform: rotate(-9deg);
+  }
+  16%,
+  80% {
+    transform: rotate(-27deg);
+  }
+}

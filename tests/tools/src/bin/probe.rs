@@ -22,7 +22,7 @@ use std::{env, fs, io, process};
 use nix::sys::socket::{AddressFamily, SockFlag, SockType, socket};
 use nix::unistd::{User, getuid};
 use serde::Serialize;
-use vpn_confinement_test_tools::{http, now, replace, resolve};
+use wyrmhole_test_tools::{http, now, replace, resolve};
 
 /// Facts that do not change while the service runs.
 #[derive(Serialize)]

@@ -1,6 +1,6 @@
 # Governance
 
-`vpn-confinement` is a maintainer-led open source project. The current
+Wyrmhole is a maintainer-led open source project. The current
 maintainer is [@IanHollow](https://github.com/IanHollow).
 
 The project favors fail-closed network behavior, explicit opt-ins, and tests

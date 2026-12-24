@@ -1,10 +1,10 @@
-# Import together with inputs.vpn-confinement.nixosModules.default, and save
+# Import together with inputs.wyrmhole.nixosModules.default, and save
 # your provider's WireGuard file at the path of configFile, readable by root only.
 { config, ... }: {
-  services.vpnConfinement.namespaces.torrents = {
+  services.wyrmhole.namespaces.torrents = {
     wireguard = {
       interface = "wg-torrents";
-      configFile = "/var/lib/vpn-confinement/torrents.conf";
+      configFile = "/var/lib/wyrmhole/torrents.conf";
     };
     # Open the Web UI at http://localhost:8080. Use an SSH tunnel for access
     # from another computer.

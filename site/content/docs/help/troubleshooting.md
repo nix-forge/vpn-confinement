@@ -6,13 +6,13 @@ description: Find the cause of a problem and fix it.
 Start with the doctor. It reports the root cause and prints a `fix:` command:
 
 ```bash
-sudo vpn-confinement-doctor
+sudo wyrmhole-doctor
 ```
 
 If a unit failed to start, read its log. Use your namespace and interface names:
 
 ```bash
-journalctl -b -u vpn-confinement-netns@vpn -u wireguard-wg0
+journalctl -b -u wyrmhole-netns@vpn -u wireguard-wg0
 ```
 
 > Do not move a service to the host network to get it working. That is the leak
@@ -27,7 +27,7 @@ or the key file is missing, unreadable or has a mistake in it. For a provider
 file, the log names the line:
 
 ```bash
-journalctl -b -u vpn-confinement-config-file@vpn
+journalctl -b -u wyrmhole-config-file@vpn
 ```
 
 Correct the file as in the
@@ -65,7 +65,7 @@ WireGuard file, and that the server supports it. If your provider is not Proton
 VPN, set `portForwarding.gateway` to its address. Then read the log:
 
 ```bash
-journalctl -b -u vpn-confinement-port-forwarding@vpn
+journalctl -b -u wyrmhole-port-forwarding@vpn
 ```
 
 ## Web UI and host access
@@ -165,7 +165,7 @@ You can also set `PrivatePIDs = false` if no other unit uses the same account.
 
 ## Still stuck?
 
-[Open an issue](https://github.com/nix-forge/vpn-confinement/issues/new/choose)
+[Open an issue](https://github.com/nix-forge/wyrmhole/issues/new/choose)
 with your namespace configuration, the doctor's output and the failing log
 lines. Remove keys, addresses and account names first. Report security problems
 [privately](../project/security.md).

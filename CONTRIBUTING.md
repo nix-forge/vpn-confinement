@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for your interest in improving `vpn-confinement`.
+Thanks for your interest in improving Wyrmhole.
 
 ## Development Setup
 
@@ -58,13 +58,13 @@ Every major change to namespace, routing, DNS, firewall, credentials, service
 lifecycle, or public interfaces must add or update an automated test. If an
 automated test is not practical, record the reason, manual evidence, and a
 follow-up plan in the pull request. Security and dependency findings follow the
-[dependency-management policy](https://github.com/nix-forge/vpn-confinement/blob/main/docs/dependency-management.md).
+[dependency-management policy](https://github.com/nix-forge/wyrmhole/blob/main/docs/dependency-management.md).
 
 Project docs live in `site/content/docs/`, and the site uses
 [Fumadocs](https://fumadocs.dev). Files in `examples/` are included in the
 recipe pages, so change them there. `CONTRIBUTING.md`,
-`CODE_OF_CONDUCT.md`, `SECURITY.md` and `logo.png` at the repository root are the
-sources for their site copies.
+`CODE_OF_CONDUCT.md` and `SECURITY.md` at the repository root, and `icon.svg` and
+`wyrm.svg` in `.github/assets/`, are the sources for their site copies.
 
 ## Contribution Guidelines
 
@@ -77,7 +77,7 @@ sources for their site copies.
 
 ## Code layout
 
-- `modules/vpn-confinement/`: the NixOS module. `default.nix` imports the files
+- `modules/wyrmhole/`: the NixOS module. `default.nix` imports the files
   that define options or configuration:
 
   | File | Part |
@@ -144,7 +144,7 @@ that the module writes, and never compose their own. The exceptions are
 - `tests/vm/port-forwarding.nix`: a port from a NAT-PMP gateway, with its firewall
   rule, its services, a change and its end.
 - `tests/vm/containers.nix`: a Podman container in a namespace.
-- `tests/vm/desktop.nix`: `vpn-confinement-run --desktop` with a headless Wayland
+- `tests/vm/desktop.nix`: `wyrmhole-run --desktop` with a headless Wayland
   compositor.
 - `tests/vm/benchmark.nix`: an opt-in measurement, not a check
   (`nix build .#vpn-benchmark`).
@@ -184,7 +184,7 @@ because the NixOS test driver accepts nothing else.
 ## Reporting Security Issues
 
 Do not open public issues for vulnerabilities. Follow
-[SECURITY.md](https://github.com/nix-forge/vpn-confinement/blob/main/SECURITY.md) and use GitHub private vulnerability reporting for
+[SECURITY.md](https://github.com/nix-forge/wyrmhole/blob/main/SECURITY.md) and use GitHub private vulnerability reporting for
 this repository.
 
 ## Code of Conduct

@@ -1,5 +1,5 @@
 {
-  description = "Development-only inputs for vpn-confinement";
+  description = "Development-only inputs for wyrmhole";
 
   inputs = {
     # For the inputs below only. The checks use the main flake's nixpkgs.

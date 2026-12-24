@@ -3,10 +3,10 @@ title: Run a command
 description: Run a single command through the VPN, with the same confinement as a service.
 ---
 
-`vpn-confinement-run` starts one command in a namespace:
+`wyrmhole-run` starts one command in a namespace:
 
 ```bash
-sudo vpn-confinement-run vpn curl https://api.ipify.org
+sudo wyrmhole-run vpn curl https://api.ipify.org
 ```
 
 The first argument is the namespace. The command gets the namespace's network
@@ -18,7 +18,7 @@ address, or to test what a service can reach.
   output:
 
   ```bash
-  sudo vpn-confinement-run vpn curl -sS https://example.org/file > file
+  sudo wyrmhole-run vpn curl -sS https://example.org/file > file
   ```
 
 - **It follows the tunnel.** A stopped tunnel is started first. If the tunnel
@@ -32,7 +32,7 @@ address, or to test what a service can reach.
 `--desktop` runs a graphical program as you, for example a browser:
 
 ```bash
-sudo vpn-confinement-run --desktop vpn firefox
+sudo wyrmhole-run --desktop vpn firefox
 ```
 
 It gets your Wayland display, sound and graphics card. It does not get your home
@@ -40,7 +40,7 @@ directory, your other programs and terminals, or your session's D-Bus, through
 which it could start programs outside the VPN. This has some effects:
 
 - **It has a home directory of its own**,
-  `/var/lib/vpn-confinement-desktop/<namespace>/<you>`, which stays between runs.
+  `/var/lib/wyrmhole-desktop/<namespace>/<you>`, which stays between runs.
   Browser profiles and downloads are there. Your normal browser profile is not
   used, and both can run at the same time.
 - **Wayland only.** X11 programs can control each other, so a confined one could
@@ -63,7 +63,7 @@ security.sudo.extraRules = [
     users = [ "alice" ];
     commands = [
       {
-        command = "/run/current-system/sw/bin/vpn-confinement-run --desktop vpn *";
+        command = "/run/current-system/sw/bin/wyrmhole-run --desktop vpn *";
         options = [ "NOPASSWD" ];
       }
     ];

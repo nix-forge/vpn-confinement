@@ -6,7 +6,7 @@ description: Options that weaken a guarantee, and when to use them.
 These options weaken a default guarantee. Prefer fixing the application. When
 you need one, set it on the narrowest scope. Setting an `allow*` option
 acknowledges the risk: evaluation stops warning about it, and
-`vpn-confinement-doctor` lists every active exception. Risky settings without an
+`wyrmhole-doctor` lists every active exception. Risky settings without an
 acknowledgement keep warning in `balanced`.
 
 ## DNS
@@ -176,7 +176,7 @@ unit changes or what an application does with a reachable Unix socket.
 
 [`connectToHost.tcp`](../guides/host-services.md) lets the
 service connect to host loopback ports. It needs no `allow*` option, and every
-profile accepts it, but `vpn-confinement-doctor` lists each port as an
+profile accepts it, but `wyrmhole-doctor` lists each port as an
 exception. Whatever the host application does for the service happens on the
 host network: a SOCKS or HTTP proxy, or any service that fetches URLs, carries
 the service's traffic outside the tunnel and its egress policy. Connect only to
@@ -201,7 +201,7 @@ accept them. It does not judge every one: check `devices` and `volumes` yourself
 
 ## Desktop programs
 
-[`vpn-confinement-run --desktop`](../guides/run-a-command.md#run-a-desktop-app)
+[`wyrmhole-run --desktop`](../guides/run-a-command.md#run-a-desktop-app)
 connects a program to your Wayland compositor and your sound server, which run
 outside the namespace. Both act on requests: a hostile program could, for example,
 ask PulseAudio or PipeWire to load a module that connects to the network. The

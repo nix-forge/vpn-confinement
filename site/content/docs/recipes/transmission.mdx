@@ -28,11 +28,11 @@ Two files stay outside your repository and the Nix store: your provider's
 WireGuard file and the web UI login.
 
 ```bash
-sudo install -d -m 0700 /var/lib/vpn-confinement
-sudo install -m 0600 /dev/null /var/lib/vpn-confinement/downloads.conf
-sudo install -m 0600 /dev/null /var/lib/vpn-confinement/transmission-rpc.json
-sudoedit /var/lib/vpn-confinement/downloads.conf
-sudoedit /var/lib/vpn-confinement/transmission-rpc.json
+sudo install -d -m 0700 /var/lib/wyrmhole
+sudo install -m 0600 /dev/null /var/lib/wyrmhole/downloads.conf
+sudo install -m 0600 /dev/null /var/lib/wyrmhole/transmission-rpc.json
+sudoedit /var/lib/wyrmhole/downloads.conf
+sudoedit /var/lib/wyrmhole/transmission-rpc.json
 ```
 
 Paste the provider's file into the first. Put your login in the second:
@@ -51,7 +51,7 @@ Paste the provider's file into the first. Put your login in the second:
 
 ```bash
 sudo nixos-rebuild switch
-sudo vpn-confinement-doctor downloads
+sudo wyrmhole-doctor downloads
 ```
 
 Open [the web UI](http://localhost:9091/transmission/web/). From another
@@ -71,7 +71,7 @@ in the namespace:
 
 ```nix
 services.transmission.settings.peer-port = 51413;
-services.vpnConfinement.namespaces.downloads.ingress.fromTunnel = {
+services.wyrmhole.namespaces.downloads.ingress.fromTunnel = {
   tcp = [ 51413 ];
   udp = [ 51413 ];
 };
@@ -82,7 +82,7 @@ module request it, and pass it to Transmission as an argument. The value in
 `environment` applies until there is a port:
 
 ```nix
-services.vpnConfinement.namespaces.downloads.portForwarding.enable = true;
+services.wyrmhole.namespaces.downloads.portForwarding.enable = true;
 services.transmission.extraFlags = [ "--peerport" "\${PEER_PORT}" ];
 systemd.services.transmission = {
   vpn.forwardedPortVariable = "PEER_PORT";
@@ -111,4 +111,4 @@ See [Accept incoming connections](../guides/incoming-ports.md) for the details.
 - **Downloads** are in `/var/lib/transmission/Downloads`. Give other services
   access through a group, not by making the directory world-readable.
 - **Impermanence.** If `/var/lib` does not survive reboots, keep
-  `/var/lib/vpn-confinement` on persistent storage.
+  `/var/lib/wyrmhole` on persistent storage.

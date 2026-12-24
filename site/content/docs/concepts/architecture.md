@@ -38,7 +38,7 @@ connection, so it cannot move to another interface when a route changes.
 
 ## Provider files
 
-With `wireguard.configFile`, `vpn-confinement-config-file@<name>.service` reads
+With `wireguard.configFile`, `wyrmhole-config-file@<name>.service` reads
 the file each time the tunnel starts. It is a small Rust program in
 `packages/config-file/` that runs without capabilities or a network. systemd
 hands it the file's contents, and it writes a few files for the units after it:
@@ -47,7 +47,7 @@ endpoints that pinning allows. Unknown settings stop the tunnel with the line
 number. Commands such as `PostUp` are skipped and noted in the log.
 
 An endpoint that is a host name is looked up by
-`vpn-confinement-endpoint-resolver@<name>.service` in the host's namespace.
+`wyrmhole-endpoint-resolver@<name>.service` in the host's namespace.
 Nothing waits for it: the tunnel and the services start without a network, and
 connect once the name resolves. Pinning admits an address before WireGuard uses
 it. When a peer stops answering, the unit looks the name up again and tries the
@@ -112,7 +112,7 @@ host](../reference/security-exceptions.md#connections-to-the-host-and-the-lan).
 
 ## Forwarded port
 
-With `portForwarding.enable`, `vpn-confinement-port-forwarding@<name>.service`
+With `portForwarding.enable`, `wyrmhole-port-forwarding@<name>.service`
 asks the provider's gateway for a port over NAT-PMP and renews it at half of its
 lifetime. It is a small Rust program in `packages/port-forwarding/` that runs in the
 namespace as its own dynamic user. Its only capability is `CAP_NET_ADMIN`, which
@@ -237,7 +237,7 @@ leakage to the ISP.
 
 ## Lifecycle
 
-`vpn-confinement-netns@<name>.service` prepares the namespace. It deletes any
+`wyrmhole-netns@<name>.service` prepares the namespace. It deletes any
 existing namespace of the same name, creates a fresh one, loads the nftables
 policy in one transaction, and only then adds the host link. If any step fails,
 the namespace is deleted and the unit fails. WireGuard starts after it; confined

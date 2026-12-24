@@ -1,10 +1,10 @@
 [package]
-name = "vpn-confinement-config-file"
+name = "wyrmhole-config-file"
 version = "0.1.0"
 edition = "2024"
-description = "Set up a VPN confinement tunnel from the provider's WireGuard file"
+description = "Set up a Wyrmhole tunnel from the provider's WireGuard file"
 license = "MIT"
-repository = "https://github.com/nix-forge/vpn-confinement"
+repository = "https://github.com/nix-forge/wyrmhole"
 publish = false
 
 # Hosts that set wireguard.configFile build this crate: keep the list short.

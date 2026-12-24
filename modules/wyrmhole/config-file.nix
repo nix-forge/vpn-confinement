@@ -20,7 +20,7 @@ let
     mapAttrs'
     nameValuePair
     ;
-  cfg = config.services.vpnConfinement;
+  cfg = config.services.wyrmhole;
   names = import ./names.nix { inherit lib; };
   rulesets = import ./nftables.nix { inherit lib pkgs; };
   namespaces = lib.filterAttrs (_: ns: ns.enable && ns.wireguard.configFile != null) cfg.namespaces;
@@ -53,7 +53,7 @@ let
     let
       pinning = rulesets.endpointPinning name ns { };
     in
-    pkgs.writers.writeJSON "vpn-confinement-${name}-config-file.json" {
+    pkgs.writers.writeJSON "wyrmhole-${name}-config-file.json" {
       inherit (ns.wireguard) interface;
       inherit (ns.wireguard.endpointPinning) fwMark;
       ipv6 = ns.ipv6.mode == "tunnel";
@@ -75,7 +75,7 @@ let
 
   # Parses untrusted text, so it gets nothing but that text.
   configFileService = name: ns: {
-    description = "Read the provider file of VPN confinement namespace ${name}";
+    description = "Read the provider file of Wyrmhole namespace ${name}";
     # Restarting the tunnel reads the file again.
     partOf = [ (wireguardUnit ns) ];
     serviceConfig = {
@@ -121,7 +121,7 @@ let
       run = lib.concatStringsSep " ";
     in
     {
-      description = "WireGuard tunnel ${interface} of VPN confinement namespace ${name}";
+      description = "WireGuard tunnel ${interface} of Wyrmhole namespace ${name}";
       # No network-online.target: without a network the tunnel waits, and its
       # services with it, but nothing fails.
       after = [ "network-pre.target" ];
@@ -151,7 +151,7 @@ let
 
   # The service above also sets the peers and routes, so nothing else is wanted.
   wireguardTarget = name: ns: {
-    description = "WireGuard tunnel ${ns.wireguard.interface} of VPN confinement namespace ${name} with its peers";
+    description = "WireGuard tunnel ${ns.wireguard.interface} of Wyrmhole namespace ${name} with its peers";
     wantedBy = [ "multi-user.target" ];
     wants = [ (wireguardUnit ns) ];
     after = [ (wireguardUnit ns) ];
@@ -160,7 +160,7 @@ let
   # Looks up endpoints that are host names, again whenever one stops
   # answering. Skipped when the file has only addresses.
   endpointResolverService = name: ns: {
-    description = "Resolve the WireGuard endpoints of VPN confinement namespace ${name}";
+    description = "Resolve the WireGuard endpoints of Wyrmhole namespace ${name}";
     wantedBy = [ (wireguardUnit ns) ];
     bindsTo = [ (wireguardUnit ns) ];
     after = [ (wireguardUnit ns) ];

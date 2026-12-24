@@ -15,7 +15,7 @@ let
     optional
     optionalString
     ;
-  cfg = config.services.vpnConfinement;
+  cfg = config.services.wyrmhole;
   addresses = import ./addresses.nix { inherit lib; };
   names = import ./names.nix { inherit lib; };
   rulesets = import ./nftables.nix { inherit lib pkgs; };
@@ -91,7 +91,7 @@ let
       loadPolicy = "${inNamespace} ${nft} -f /etc/${names.policyFile name}";
     in
     {
-      description = "Prepare VPN confinement namespace ${name}";
+      description = "Prepare Wyrmhole namespace ${name}";
       partOf = [ (wireguardUnit ns) ];
       # Host nftables may flush the host-link table; start after it.
       after = optional link.enable "nftables.service";
@@ -249,7 +249,7 @@ in
     networking.networkmanager.unmanaged = map (name: "interface-name:${name}") vethNames;
     systemd.network.networks = lib.genAttrs' vethNames (
       name:
-      nameValuePair "09-vpn-confinement-${name}" {
+      nameValuePair "09-wyrmhole-${name}" {
         matchConfig.Name = name;
         linkConfig.Unmanaged = true;
       }

@@ -387,7 +387,7 @@ impl<'a> Inspection<'a> {
             format!("units are changing state: {}", changing.join(", ")),
             format!("systemctl status {}", changing.join(" ")),
             Some(
-                "Rerun vpn-confinement-doctor in a few seconds; if this persists, check the \
+                "Rerun wyrmhole-doctor in a few seconds; if this persists, check the \
                  units' status.",
             ),
         );

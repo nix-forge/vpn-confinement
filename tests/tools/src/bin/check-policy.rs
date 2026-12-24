@@ -682,7 +682,7 @@ fn check(entry: &Entry) -> Result<Vec<String>> {
             "add",
             "element",
             "inet",
-            "vpnc",
+            "wyrmhole",
             "forwarded_ports",
             &element,
         ])?;

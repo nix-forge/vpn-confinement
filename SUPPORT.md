@@ -1,10 +1,10 @@
 # Support
 
-Start with the [documentation site](https://nix-forge.github.io/vpn-confinement/),
-especially [Troubleshooting](https://nix-forge.github.io/vpn-confinement/docs/help/troubleshooting/)
-and the [FAQ](https://nix-forge.github.io/vpn-confinement/docs/help/faq/).
+Start with the [documentation site](https://nix-forge.github.io/wyrmhole/),
+especially [Troubleshooting](https://nix-forge.github.io/wyrmhole/docs/help/troubleshooting/)
+and the [FAQ](https://nix-forge.github.io/wyrmhole/docs/help/faq/).
 
-For a bug or a reproducible configuration problem, [open an issue](https://github.com/nix-forge/vpn-confinement/issues/new).
+For a bug or a reproducible configuration problem, [open an issue](https://github.com/nix-forge/wyrmhole/issues/new).
 Include the commit or input revision, NixOS version, service and namespace
 configuration, the command that failed, and the smallest useful log excerpt.
 Never include WireGuard private keys, provider credentials, or private network

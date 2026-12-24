@@ -1,4 +1,4 @@
-//! Diagnostics for VPN confinement namespaces.
+//! Diagnostics for Wyrmhole namespaces.
 //!
 //! [`manifest`] is the build-time configuration that `doctor.nix` renders,
 //! [`host`] the only code that touches the running system, [`inspect`] the

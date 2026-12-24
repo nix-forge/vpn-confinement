@@ -1,5 +1,5 @@
-// Writes the pages that have their source elsewhere: the root documents, the
-// logo and the options reference. Git ignores all of them.
+// Writes the files that have their source elsewhere: the root documents, the
+// images and the options reference. Git ignores all of them.
 import {
   cpSync,
   existsSync,
@@ -53,7 +53,12 @@ for (const { from, title, description } of rootDocuments) {
 }
 
 mkdirSync(join(repoRoot, "site/public"), { recursive: true });
-cpSync(join(repoRoot, "logo.png"), join(repoRoot, "site/public/logo.png"));
+for (const image of ["icon.svg", "wyrm.svg"]) {
+  cpSync(
+    join(repoRoot, ".github/assets", image),
+    join(repoRoot, "site/public", image),
+  );
+}
 
 // --- Options reference -----------------------------------------------------
 
@@ -88,20 +93,20 @@ const options: Record<string, Option> = JSON.parse(
   readFileSync(optionsFile, "utf8"),
 );
 
-const namespace = "services.vpnConfinement.namespaces.<name>.";
+const namespace = "services.wyrmhole.namespaces.<name>.";
 
 const groups: Group[] = [
   {
     title: "Module",
-    intro: "Set directly under `services.vpnConfinement`.",
-    strip: "services.vpnConfinement.",
+    intro: "Set directly under `services.wyrmhole`.",
+    strip: "services.wyrmhole.",
     prefixes: ["enable", "defaultNamespace", "namespaces"],
     exact: true,
   },
   {
     title: "Namespace policy",
     intro:
-      "Every option from here to [derived values](#derived-values) belongs to a namespace, under `services.vpnConfinement.namespaces.<name>`.",
+      "Every option from here to [derived values](#derived-values) belongs to a namespace, under `services.wyrmhole.namespaces.<name>`.",
     strip: namespace,
     prefixes: ["enable", "securityProfile", "servicePolicy"],
     anchor: "namespace-",
@@ -246,7 +251,7 @@ if (remaining.size > 0) {
 writePage("reference/options.md", {
   title: "Options",
   description: "Every option, with its type and default.",
-  editPath: "modules/vpn-confinement/options.nix",
+  editPath: "modules/wyrmhole/options.nix",
   body: `Generated from the module source. Most setups need only the options in the
 [quick start](../quick-start.mdx).\n\n${sections.join("\n\n")}\n`,
 });

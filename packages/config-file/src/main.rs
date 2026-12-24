@@ -1,13 +1,13 @@
-//! usage: vpn-confinement-config-file render|resolve SETTINGS
+//! usage: wyrmhole-config-file render|resolve SETTINGS
 
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::{env, fs};
 
-use vpn_confinement_config_file::render::Files;
-use vpn_confinement_config_file::resolve;
-use vpn_confinement_config_file::settings::Settings;
+use wyrmhole_config_file::render::Files;
+use wyrmhole_config_file::resolve;
+use wyrmhole_config_file::settings::Settings;
 
 fn main() -> ExitCode {
     match run() {
@@ -22,7 +22,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = env::args().skip(1).collect();
     let [command, settings] = &*arguments else {
-        return Err("usage: vpn-confinement-config-file render|resolve SETTINGS".into());
+        return Err("usage: wyrmhole-config-file render|resolve SETTINGS".into());
     };
     let settings: Settings = serde_json::from_str(&fs::read_to_string(settings)?)?;
     match &**command {

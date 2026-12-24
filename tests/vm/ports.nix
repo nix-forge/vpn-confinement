@@ -9,7 +9,7 @@ let
   public = host: "203.0.113.${toString host}";
 in
 {
-  name = "vpn-confinement-ports";
+  name = "wyrmhole-ports";
 
   # The VPN server, and a machine on the client's local network.
   nodes.provider = { pkgs, ... }: {
@@ -48,7 +48,7 @@ in
         pkgs.wireguard-tools
       ];
 
-      services.vpnConfinement.namespaces.vpn = {
+      services.wyrmhole.namespaces.vpn = {
         wireguard.configFile = "/etc/provider.conf";
         publishToLocalhost.tcp = [ 8080 ];
         publishToLan.tcp = [
@@ -114,8 +114,8 @@ in
 
       # Port changes: one more for the tunnel side, then the first ones gone.
       specialisation = {
-        more.configuration.services.vpnConfinement.namespaces.vpn.ingress.fromTunnel.tcp = [ 7001 ];
-        fewer.configuration.services.vpnConfinement.namespaces.vpn = {
+        more.configuration.services.wyrmhole.namespaces.vpn.ingress.fromTunnel.tcp = [ 7001 ];
+        fewer.configuration.services.wyrmhole.namespaces.vpn = {
           ingress.fromTunnel.tcp = lib.mkForce [ 7001 ];
           publishToLocalhost.tcp = lib.mkForce [
             8080
@@ -137,7 +137,7 @@ in
     ''
       def running():
           """The two services and the units they depend on. Not web: restrictBind lists the ports in its own unit."""
-          return client.succeed("systemctl show -p InvocationID --value echo ticker wireguard-wg0 vpn-confinement-netns@vpn")
+          return client.succeed("systemctl show -p InvocationID --value echo ticker wireguard-wg0 wyrmhole-netns@vpn")
 
       def ticks():
           return int(provider.succeed("wc -l < /tmp/ticks"))
@@ -147,7 +147,7 @@ in
       client.wait_for_unit("web.service")
       client.wait_for_unit("echo.service")
       # Healthy without a resolver: the file has only addresses.
-      client.wait_until_succeeds("vpn-confinement-doctor", timeout=60)
+      client.wait_until_succeeds("wyrmhole-doctor", timeout=60)
 
       with subtest("published ports reach a service that listens on its own loopback"):
           client.succeed("curl -sf --max-time 3 http://localhost:8080 | grep -qx confined")
@@ -162,7 +162,7 @@ in
           provider.fail("curl -s --max-time 3 --interface ${public 9} http://${public 1}:9090")
           # Nothing is routed, and the service cannot use the way back.
           assert client.succeed("sysctl -n net.ipv4.ip_forward").strip() == "0"
-          run = "vpn-confinement-run vpn curl -s --max-time 5"
+          run = "wyrmhole-run vpn curl -s --max-time 5"
           client.succeed(f"{run} http://${tunnel.server4}:8080 | grep -q canary")
           client.fail(f"{run} http://${client}:9090")
 
@@ -191,7 +191,7 @@ in
           base = client.succeed("readlink -f /run/current-system").strip()
           switched = client.succeed(f"{base}/specialisation/more/bin/switch-to-configuration test 2>&1")
           assert running() == before, f"services restarted: {switched}"
-          assert "7001" in client.succeed("ip netns exec vpn nft list chain inet vpnc input")
+          assert "7001" in client.succeed("ip netns exec vpn nft list chain inet wyrmhole input")
           provider.succeed("echo two > /tmp/say")
           try:
               provider.wait_until_succeeds("grep -qx two /tmp/heard", timeout=60)
@@ -204,7 +204,7 @@ in
               raise
           heard = ticks()
           provider.wait_until_succeeds(f"test $(wc -l < /tmp/ticks) -gt {heard + 1}", timeout=60)
-          client.wait_until_succeeds("vpn-confinement-doctor", timeout=30)
+          client.wait_until_succeeds("wyrmhole-doctor", timeout=30)
 
       with subtest("a port that is taken away loses its open connections, whoever talks first"):
           client.succeed(f"{base}/specialisation/fewer/bin/switch-to-configuration test")

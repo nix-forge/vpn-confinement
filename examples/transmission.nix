@@ -1,10 +1,10 @@
-# Import together with inputs.vpn-confinement.nixosModules.default, and save
+# Import together with inputs.wyrmhole.nixosModules.default, and save
 # your provider's WireGuard file at the path of configFile, readable by root only.
 { config, lib, ... }: {
-  services.vpnConfinement.namespaces.downloads = {
+  services.wyrmhole.namespaces.downloads = {
     wireguard = {
       interface = "wg-downloads";
-      configFile = "/var/lib/vpn-confinement/downloads.conf";
+      configFile = "/var/lib/wyrmhole/downloads.conf";
     };
     # Open the Web UI at http://localhost:9091. Use an SSH tunnel for access
     # from another computer.
@@ -16,7 +16,7 @@
     home = "/var/lib/transmission";
     openPeerPorts = false;
     openRPCPort = false;
-    credentialsFile = "/var/lib/vpn-confinement/transmission-rpc.json";
+    credentialsFile = "/var/lib/wyrmhole/transmission-rpc.json";
     settings = {
       download-dir = "/var/lib/transmission/Downloads";
       incomplete-dir = "/var/lib/transmission/.incomplete";

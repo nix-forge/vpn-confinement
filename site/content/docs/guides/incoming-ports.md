@@ -19,7 +19,7 @@ Open the port on the tunnel side of the namespace, and set the same port in the
 application:
 
 ```nix
-services.vpnConfinement.namespaces.vpn.ingress.fromTunnel = {
+services.wyrmhole.namespaces.vpn.ingress.fromTunnel = {
   tcp = [ 51413 ];
   udp = [ 51413 ];
 };
@@ -35,7 +35,7 @@ minute. The module does both, and gives the port to your service in an environme
 variable:
 
 ```nix
-services.vpnConfinement.namespaces.vpn.portForwarding.enable = true;
+services.wyrmhole.namespaces.vpn.portForwarding.enable = true;
 
 systemd.services.qbittorrent.vpn = {
   enable = true;
@@ -47,7 +47,7 @@ For Proton VPN, you need a paid plan. Create the WireGuard file with **NAT-PMP
 (Port Forwarding)** on and choose a P2P server. Another provider can have another
 gateway address: set it in `portForwarding.gateway`.
 
-`sudo vpn-confinement-doctor` shows the port:
+`sudo wyrmhole-doctor` shows the port:
 
 ```text
 vpn: OK

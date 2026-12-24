@@ -1,1 +1,1 @@
-{ imports = [ ./vpn-confinement/default.nix ]; }
+{ imports = [ ./wyrmhole/default.nix ]; }

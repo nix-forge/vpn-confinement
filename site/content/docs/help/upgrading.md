@@ -7,6 +7,27 @@ This page lists changes that can alter or break an existing configuration,
 newest first. Rebuild with `nixos-rebuild build` and read every evaluation
 warning before switching.
 
+## New names
+
+Everything that was named `vpn-confinement` is now named `wyrmhole`:
+
+- The flake address is `github:nix-forge/wyrmhole`.
+- The options are under `services.wyrmhole`. The old `services.vpnConfinement`
+  still works, with an evaluation warning. `systemd.services.<name>.vpn` keeps its
+  name.
+- The commands are `wyrmhole-doctor` and `wyrmhole-run`.
+- Units, host firewall tables and directories under `/run` start with `wyrmhole`.
+  The table in each namespace is `inet wyrmhole` instead of `inet vpnc`. Adjust
+  units and scripts that name them.
+- `wyrmhole-run --desktop` keeps homes in `/var/lib/wyrmhole-desktop`. To take yours
+  along, run
+  `sudo mv /var/lib/vpn-confinement-desktop /var/lib/wyrmhole-desktop` while no such
+  program runs.
+
+Files that you put in `/var/lib/vpn-confinement` can stay there, as long as your
+configuration names that path. The switch restarts the tunnels and the services in
+them.
+
 ## Provider files, published ports and in-place changes (after commit `1409fc4`)
 
 New, and nothing to change for existing configurations:
@@ -15,7 +36,7 @@ New, and nothing to change for existing configurations:
   endpoints that are host names.
 - [`publishToLocalhost.tcp` and `publishToLan.tcp`](../guides/web-ui.md) replace
   most reverse proxies, and `publishToHost.udp` publishes UDP.
-- [`vpn-confinement-run`](../guides/run-a-command.md) runs one command in a
+- [`wyrmhole-run`](../guides/run-a-command.md) runs one command in a
   namespace.
 - [`portForwarding`](../guides/incoming-ports.md#a-port-that-the-provider-assigns)
   requests and renews a port over NAT-PMP, as Proton VPN offers it, and gives it to
@@ -25,7 +46,7 @@ New, and nothing to change for existing configurations:
 - [Podman containers](../guides/containers.md) can use a namespace.
 - `publishToLan` ports can be
   [announced over mDNS](../guides/web-ui.md#announce-it-on-the-network).
-- `vpn-confinement-run --desktop` runs
+- `wyrmhole-run --desktop` runs
   [desktop apps](../guides/run-a-command.md#run-a-desktop-app).
 - Programs in a namespace can use `ping` without privileges, if the host allows
   it.
@@ -44,12 +65,12 @@ Changed behavior:
   needs `Restart = "on-failure"`.
 
 - The unit and socket of a `connectToHost` port are now named
-  `vpn-confinement-connect-host@<name>-<port>` instead of
+  `wyrmhole-connect-host@<name>-<port>` instead of
   `vpn-confinement-host@<name>-<port>`. Adjust units that are ordered against
   the old name.
 
 - The module's nftables tables on the host are now named
-  `vpn-confinement-endpoint-pinning-<name>` and `vpn-confinement-host-link-<name>`
+  `wyrmhole-endpoint-pinning-<name>` and `wyrmhole-host-link-<name>`
   instead of `vpnc_endpoint_pin_<hash>` and `vpnc_host_link_<hash>`. Adjust
   scripts that list them.
 
@@ -81,7 +102,7 @@ Changed behavior:
 
 ## Doctor in Rust (after commit `1409fc4`)
 
-- `vpn-confinement-doctor` is now a Rust program instead of a Python script. Its
+- `wyrmhole-doctor` is now a Rust program instead of a Python script. Its
   arguments are the same, the changes to its text and JSON are listed above, and
   the module no longer installs Python. Your system compiles it, so the first build, and each one
   after a nixpkgs update, takes about half a minute more and may download the
@@ -134,7 +155,7 @@ Changed behavior:
 
 - `namespaces.<name>.enable` defaults to `true`. A declared namespace that was
   left disabled now starts; set `enable = false` to keep it inactive.
-- `services.vpnConfinement.enable` defaults to true when any namespace is
+- `services.wyrmhole.enable` defaults to true when any namespace is
   declared.
 - `defaultNamespace` (and so each unit's `vpn.namespace`) defaults to the only
   enabled namespace when exactly one is enabled.

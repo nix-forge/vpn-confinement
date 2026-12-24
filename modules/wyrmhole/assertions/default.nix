@@ -17,7 +17,7 @@ let
     optional
     optionals
     ;
-  cfg = config.services.vpnConfinement;
+  cfg = config.services.wyrmhole;
   names = import ../names.nix { inherit lib; };
   services = config.systemd.services;
   sockets = config.systemd.sockets;
@@ -83,7 +83,7 @@ in
               && confined config.virtualisation.oci-containers.containers == { }
             )
           )
-          "vpn-enabled services, sockets or containers require services.vpnConfinement.enable = true; refusing to run without confinement. Declare a namespace in services.vpnConfinement.namespaces; enable defaults to true once one exists."
+          "vpn-enabled services, sockets or containers require services.wyrmhole.enable = true; refusing to run without confinement. Declare a namespace in services.wyrmhole.namespaces; enable defaults to true once one exists."
         )
       ];
     }
@@ -93,13 +93,13 @@ in
           (all (name: builtins.match names.namespaceNamePattern name != null && name != "init") (
             lib.attrNames cfg.namespaces
           ))
-          "services.vpnConfinement.namespaces keys must begin and end with an alphanumeric character, contain only [A-Za-z0-9_.-], and be at most 64 characters. \"init\" is reserved: nixpkgs WireGuard treats it as the host namespace."
+          "services.wyrmhole.namespaces keys must begin and end with an alphanumeric character, contain only [A-Za-z0-9_.-], and be at most 64 characters. \"init\" is reserved: nixpkgs WireGuard treats it as the host namespace."
         )
         (check (
           cfg.defaultNamespace == null || cfg.namespaces ? ${cfg.defaultNamespace}
-        ) "services.vpnConfinement.defaultNamespace must exist in services.vpnConfinement.namespaces.")
+        ) "services.wyrmhole.defaultNamespace must exist in services.wyrmhole.namespaces.")
         (check (namespaces == { } || !config.networking.wireguard.useNetworkd)
-          "services.vpnConfinement moves WireGuard interfaces into namespaces, which only the scripted WireGuard backend supports; set networking.wireguard.useNetworkd = false. Host networking can stay on systemd-networkd."
+          "services.wyrmhole moves WireGuard interfaces into namespaces, which only the scripted WireGuard backend supports; set networking.wireguard.useNetworkd = false. Host networking can stay on systemd-networkd."
         )
         (unique "WireGuard and host-link interface names" (
           lib.attrNames interfaceUsers
@@ -130,7 +130,7 @@ in
       ]
       ++ mapAttrsToList (
         interface: users:
-        check false "Namespaces ${concatStringsSep ", " users} share WireGuard interface ${interface}; wireguard.interface defaults to \"wg0\". Give each namespace its own interface, for example services.vpnConfinement.namespaces.${lib.last users}.wireguard.interface = \"wg1\"."
+        check false "Namespaces ${concatStringsSep ", " users} share WireGuard interface ${interface}; wireguard.interface defaults to \"wg0\". Give each namespace its own interface, for example services.wyrmhole.namespaces.${lib.last users}.wireguard.interface = \"wg1\"."
       ) shared
       ++ concatMap (finding: finding.assertions) findings;
 
