@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { packetPath, swallow, type Tunnel, Wyrm, WyrmTail } from "./wyrm";
 
 const captions: Record<Tunnel, string> = {
-  up: "qBittorrent's traffic has one way out.",
+  up: "Your service has one way out.",
   down: "Its traffic waits. Nothing gets out.",
 };
 
@@ -96,7 +96,7 @@ export function TunnelDemo() {
         <g transform="translate(548 500)">
           <rect className="wyrm-service" width="172" height="60" rx="30" />
           <text x="86" y="37">
-            qBittorrent
+            Your service
           </text>
         </g>
       </svg>

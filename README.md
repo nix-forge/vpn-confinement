@@ -17,7 +17,7 @@
 
 <br />
 
-<img src=".github/assets/confinement.svg" alt="Tunnel up: a red wyrm swallows qBittorrent's packets, the only way out for its traffic. Tunnel down: the wyrm's mouth is shut, and the traffic waits. It never falls back." width="100%" />
+<img src=".github/assets/confinement.svg" alt="Tunnel up: a red wyrm swallows the packets of your service, the only way out for its traffic. Tunnel down: the wyrm's mouth is shut, and the traffic waits. It never falls back." width="100%" />
 
 ## Why use it
 
