@@ -21,7 +21,7 @@ jobs:
         with:
           persist-credentials: false
       - id: inventory
-        uses: nix-forge/ci/actions/discover-lockfiles@4ab5625bc19dccae2adc7e1dcfb0c5d3661892f4 # v2.14.0
+        uses: nix-forge/ci/actions/discover-lockfiles@39cafa3dd86becb2690b363ac69b5a38fe191cb4 # v2.15.0
   lock-health:
     name: Flake lock health
     needs: [flake-lock]
@@ -43,7 +43,7 @@ jobs:
       fail-fast: false
       matrix:
         lockfile: ${{ fromJSON(needs.discover.outputs.lockfiles) }}
-    uses: nix-forge/ci/.github/workflows/flake-lock.yml@4ab5625bc19dccae2adc7e1dcfb0c5d3661892f4 # v2.14.0
+    uses: nix-forge/ci/.github/workflows/flake-lock.yml@39cafa3dd86becb2690b363ac69b5a38fe191cb4 # v2.15.0
     with:
       lockfile: ${{ matrix.lockfile }}
   format:
@@ -58,7 +58,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Nix
-        uses: nix-forge/ci/actions/setup-nix@4ab5625bc19dccae2adc7e1dcfb0c5d3661892f4 # v2.14.0
+        uses: nix-forge/ci/actions/setup-nix@39cafa3dd86becb2690b363ac69b5a38fe191cb4 # v2.15.0
         with:
           cache: 'false'
           cache-scope: ci-format
@@ -77,12 +77,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Set up Nix
-        uses: nix-forge/ci/actions/setup-nix@4ab5625bc19dccae2adc7e1dcfb0c5d3661892f4 # v2.14.0
+        uses: nix-forge/ci/actions/setup-nix@39cafa3dd86becb2690b363ac69b5a38fe191cb4 # v2.15.0
         with:
           cache: 'false'
           cache-scope: ci-lint
       - name: Check shared workflow contracts
-        uses: nix-forge/ci/actions/validate-workflows@4ab5625bc19dccae2adc7e1dcfb0c5d3661892f4 # v2.14.0
+        uses: nix-forge/ci/actions/validate-workflows@39cafa3dd86becb2690b363ac69b5a38fe191cb4 # v2.15.0
       - name: Run repository hooks and publication checks
         uses: nix-forge/ci/actions/repository-checks@4ab5625bc19dccae2adc7e1dcfb0c5d3661892f4 # v2.14.0
         with:
@@ -95,6 +95,7 @@ jobs:
     # without a cache.
     timeout-minutes: 90
     permissions:
+      checks: read # See which checks passed on the base commit.
       contents: read
     strategy:
       fail-fast: false
@@ -110,7 +111,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Nix
-        uses: nix-forge/ci/actions/setup-nix@4ab5625bc19dccae2adc7e1dcfb0c5d3661892f4 # v2.14.0
+        uses: nix-forge/ci/actions/setup-nix@39cafa3dd86becb2690b363ac69b5a38fe191cb4 # v2.15.0
         with:
           cache: 'false'
           cache-scope: ci-flake-check
@@ -128,11 +129,21 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      - name: Run flake checks
-        run: >-
-          nix flake check --keep-going --show-trace --print-build-logs --system "${TARGET_SYSTEM}"
+      - name: Evaluate every output
+        run: nix flake check --no-build --show-trace --system "${TARGET_SYSTEM}"
         env:
           TARGET_SYSTEM: ${{ matrix.system }}
+      # A check is skipped only if its inputs are identical to the base commit,
+      # and this job passed there. A manual run builds everything.
+      - name: Run flake checks
+        uses: nix-forge/ci/actions/flake-checks@39cafa3dd86becb2690b363ac69b5a38fe191cb4 # v2.15.0
+        with:
+          system: ${{ matrix.system }}
+          base-success-checks: '["Flake Check (${{ matrix.system }})"]'
+          base-eval-timeout: '180'
+          eval-batch-size: '8'
+          max-jobs: auto
+          cores: '0'
   queue-completion:
     continue-on-error: true
     name: Queue completion callback
@@ -144,4 +155,4 @@ jobs:
       actions: write # Dispatch trusted queue validation.
     steps:
       - name: Notify trusted queue reconciler
-        uses: nix-forge/ci/actions/queue-completion@4ab5625bc19dccae2adc7e1dcfb0c5d3661892f4 # v2.14.0
+        uses: nix-forge/ci/actions/queue-completion@39cafa3dd86becb2690b363ac69b5a38fe191cb4 # v2.15.0
